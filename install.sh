@@ -143,7 +143,7 @@ case $timer_enabled in
   *) echo "Install refused: unsupported timer enablement state: $timer_enabled" >&2; exit 1 ;;
 esac
 case $timer_active in
-  active|inactive|failed) ;;
+  active|inactive) ;;
   *) echo "Install refused: unsupported timer activity state: $timer_active" >&2; exit 1 ;;
 esac
 # A masked or static timer cannot safely be enabled by this installer.
@@ -170,7 +170,7 @@ rollback_on_error() {
   esac
   case $timer_active in
     active) systemctl start disk-watch.timer || exit 1 ;;
-    inactive|failed) systemctl stop disk-watch.timer || exit 1 ;;
+    inactive) systemctl stop disk-watch.timer || exit 1 ;;
     *) echo "CRITICAL: unsupported saved activity state $timer_active" >&2; exit 1 ;;
   esac
   echo 'Rollback applied; inspect service and timer before retrying.' >&2
