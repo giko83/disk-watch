@@ -133,8 +133,23 @@ echo "Pre-install snapshot verified: $backup_dir"
 
 # Preserve pre-update timer state; on failure restore files and the prior
 # timer enablement/activity. Rollback failure is fatal and requires manual review.
-timer_enabled=$(systemctl is-enabled disk-watch.timer 2>/dev/null || true)
-timer_active=$(systemctl is-active disk-watch.timer 2>/dev/null || true)
+# Refuse states that cannot be faithfully restored before modifying any host file.
+# systemctl returns nonzero for legitimate disabled/inactive states; classify the
+# returned text rather than treating every nonzero exit as a missing unit.
+timer_enabled=$(systemctl is-enabled disk-watch.timer 2>/dev/null) || enabled_rc=$?
+timer_active=$(systemctl is-active disk-watch.timer 2>/dev/null) || active_rc=$?
+case $timer_enabled in
+  enabled|enabled-runtime|disabled|masked|static) ;;
+  *) echo "Install refused: unsupported timer enablement state: $timer_enabled" >&2; exit 1 ;;
+esac
+case $timer_active in
+  active|inactive|failed) ;;
+  *) echo "Install refused: unsupported timer activity state: $timer_active" >&2; exit 1 ;;
+esac
+# A masked or static timer cannot safely be enabled by this installer.
+case $timer_enabled in
+  masked|static) echo "Install refused: timer is $timer_enabled; manual intervention required" >&2; exit 1 ;;
+esac
 rollback_on_error() {
   local status=$?
   trap - ERR
@@ -148,12 +163,15 @@ rollback_on_error() {
     exit 1
   fi
   case $timer_enabled in
-    enabled|enabled-runtime) systemctl enable disk-watch.timer || exit 1 ;;
-    *) systemctl disable disk-watch.timer || exit 1 ;;
+    enabled) systemctl enable disk-watch.timer || exit 1 ;;
+    enabled-runtime) systemctl enable --runtime disk-watch.timer || exit 1 ;;
+    disabled) systemctl disable disk-watch.timer || exit 1 ;;
+    *) echo "CRITICAL: unsupported saved enablement state $timer_enabled" >&2; exit 1 ;;
   esac
   case $timer_active in
     active) systemctl start disk-watch.timer || exit 1 ;;
-    *) systemctl stop disk-watch.timer || exit 1 ;;
+    inactive|failed) systemctl stop disk-watch.timer || exit 1 ;;
+    *) echo "CRITICAL: unsupported saved activity state $timer_active" >&2; exit 1 ;;
   esac
   echo 'Rollback applied; inspect service and timer before retrying.' >&2
   exit "$status"
@@ -162,10 +180,17 @@ trap rollback_on_error ERR
 install -m 750 disk-watch.sh disk-watch-health.sh disk-watch-smart.sh /usr/local/sbin/
 install -m 644 disk-watch.service disk-watch.timer /etc/systemd/system/
 systemctl daemon-reload
-if [[ ! -s /var/lib/disk-watch/kernel.cursor ]]; then
-  /usr/local/sbin/disk-watch.sh init
-fi
 systemctl enable --now disk-watch.timer
 trap - ERR
+# Cursor initialization is deliberately after the rollback boundary: an
+# installation failure cannot create or overwrite private state before restore.
+# If initialization fails, installed files remain committed and the operator
+# must investigate; do not claim a file rollback can undo private state.
+if [[ ! -s /var/lib/disk-watch/kernel.cursor ]]; then
+  /usr/local/sbin/disk-watch.sh init || {
+    echo 'Installed files and timer, but cursor initialization failed; manual attention required' >&2
+    exit 1
+  }
+fi
 echo 'Installed. Check: systemctl list-timers disk-watch.timer'
 echo 'SMART integration remains configured separately in /etc/smartd.conf.'
