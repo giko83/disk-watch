@@ -164,7 +164,7 @@ rollback_on_error() {
   fi
   case $timer_enabled in
     enabled) systemctl enable disk-watch.timer || exit 1 ;;
-    enabled-runtime) systemctl enable --runtime disk-watch.timer || exit 1 ;;
+    enabled-runtime) systemctl disable disk-watch.timer && systemctl enable --runtime disk-watch.timer || exit 1 ;;
     disabled) systemctl disable disk-watch.timer || exit 1 ;;
     *) echo "CRITICAL: unsupported saved enablement state $timer_enabled" >&2; exit 1 ;;
   esac
