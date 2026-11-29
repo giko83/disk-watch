@@ -5,6 +5,7 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 ## Unreleased
 
 ### Added
+- Build and verify the portable archive and checksum in pull requests and attach both assets to explicitly published GitHub releases (#18). Offline tests cover missing `journalctl` with a missing or existing cursor.
 - Refuse dot/dot-dot traversal and doubled-slash components in explicit SMART `/dev/` paths before probing, with offline no-probe regressions (#23 partial). No hardware or standby guarantee.
 - Warn when an explicit SMART snapshot uses a potentially volatile device-path ID because no reliable serial/WWN exists (#23 partial). Offline fixture; no new probes or deployment.
 - Reject slash-delimited zero-only/all-F SMART serial placeholders in opt-in snapshot IDs; prefer valid WWN, with offline regression (#23 partial). No USB standby capability claim or deployment.

@@ -1,0 +1,56 @@
+name: Portable archive
+
+on:
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify portable archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test portable packaging offline
+        run: bash tests/test-portable-package.sh
+      - name: Build release assets
+        run: |
+          bash scripts/build-portable.sh
+          cd dist
+          sha256sum --check --strict disk-watch-portable.tar.gz.sha256
+          tar -xzf disk-watch-portable.tar.gz
+          bash disk-watch-portable/disk-watch.sh --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: disk-watch-portable
+          path: |
+            dist/disk-watch-portable.tar.gz
+            dist/disk-watch-portable.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Attach portable archive to release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: disk-watch-portable
+      - name: Upload verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum --check --strict disk-watch-portable.tar.gz.sha256
+          gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" \
+            disk-watch-portable.tar.gz disk-watch-portable.tar.gz.sha256

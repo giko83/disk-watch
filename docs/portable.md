@@ -1,6 +1,6 @@
-# Portable, no-install CLI (first step of issue #18)
+# Portable, no-install CLI
 
-Disk Watch can run directly from a checkout or extracted source tree without installing a systemd service or writing to `/usr/local/sbin` or `/etc`. This is a **one-shot kernel-journal check**, not a cross-platform journal backend. A local portable archive can now be built from the repository; a published release is not yet available.
+Disk Watch can run directly from a checkout or extracted source tree without installing a systemd service or writing to `/usr/local/sbin` or `/etc`. This is a **one-shot kernel-journal check**, not a cross-platform journal backend. Build the portable archive locally or download the archive and checksum from a release that includes both assets.
 
 ## Prerequisites
 
@@ -10,6 +10,19 @@ Disk Watch can run directly from a checkout or extracted source tree without ins
 - **No root, systemd timer, Git, database, Python or Node.js is required at runtime** if the invoking user can read the kernel journal and write to its chosen state directory. Many Linux installations restrict journal access to privileged users; check local policy rather than broadly weakening permissions.
 
 If `journalctl` is missing or its kernel journal is not readable, `init`/`check` fail with a diagnostic. Portable mode does **not** invent kernel events or silently substitute a different backend.
+
+## Download a portable release
+
+Download `disk-watch-portable.tar.gz` and `disk-watch-portable.tar.gz.sha256` from the same [GitHub release](https://github.com/giko83/disk-watch/releases). Verify the checksum in the download directory before extracting.
+
+```sh
+sha256sum -c disk-watch-portable.tar.gz.sha256
+tar -xzf disk-watch-portable.tar.gz
+cd disk-watch-portable
+bash ./disk-watch.sh --help
+```
+
+When a maintainer explicitly publishes a GitHub release from a tag containing the portable archive workflow, Actions builds and verifies both assets from the tagged checkout and attaches them to that release. Pull requests run the same build and expose the pair as a workflow artifact. If an asset upload fails partway, inspect the release assets against the verified workflow artifact, remove any incomplete asset and upload the missing file from that artifact. The workflow leaves existing release assets intact.
 
 ## Create a portable archive (optional)
 
@@ -71,7 +84,7 @@ CI checks Bash syntax, portable CLI, archive build/extraction and all nine offli
 - The kernel journal and persistent cursor are still required; unsupported Linux distributions without journald need a future backend.
 - Journal read errors cause a failure and leave the cursor unchanged. **Journal rotation or an expired cursor can still create a gap that the current monitor does not always detect**; review the kernel journal and reinitialize the cursor only deliberately.
 - The portable workflow does not update installed production services. Keep configs and tokens out of Git and avoid using a world-readable state directory.
-- Formal release distribution, additional platform compatibility tests and any non-journald backend remain tracked under [issue #18](https://github.com/giko83/disk-watch/issues/18).
+- The no-install CLI requires journal access even when there is no running systemd scheduler. On a system without `journalctl` or a readable kernel journal, use cached health reports if available.
 
 ## Cached health reports in portable mode
 

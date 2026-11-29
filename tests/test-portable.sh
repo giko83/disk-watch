@@ -91,6 +91,23 @@ if bash "$SCRIPT" check > "$TMP/out" 2> "$TMP/err"; then fail 'check succeeded a
 grep -Fq 'Cannot read kernel journal' "$TMP/err" || fail 'missing journal failure diagnostic'
 [[ $(cat "$TMP/env state/kernel.cursor") == portable0 ]] || fail 'journal failure advanced cursor'
 
+# Use a minimal PATH to simulate a Linux environment without journalctl.
+mkdir -p "$TMP/no journal bin"
+for tool in mkdir chmod; do
+  ln -s "$(command -v "$tool")" "$TMP/no journal bin/$tool"
+done
+bash_path=$(command -v bash)
+if PATH="$TMP/no journal bin" "$bash_path" "$SCRIPT" --state-dir "$TMP/no journal state" init > "$TMP/out" 2> "$TMP/err"; then
+  fail 'init succeeded without journalctl'
+fi
+grep -Fq 'journalctl is missing' "$TMP/err" || fail 'init missing journalctl diagnostic'
+[[ ! -e "$TMP/no journal state/kernel.cursor" ]] || fail 'init created a cursor without journalctl'
+if PATH="$TMP/no journal bin" "$bash_path" "$SCRIPT" check > "$TMP/out" 2> "$TMP/err"; then
+  fail 'check succeeded without journalctl'
+fi
+grep -Fq 'journalctl is missing' "$TMP/err" || fail 'check missing journalctl diagnostic'
+[[ $(cat "$TMP/env state/kernel.cursor") == portable0 ]] || fail 'missing journalctl advanced cursor'
+
 # Invalid options and missing config must fail with useful diagnostics.
 if bash "$SCRIPT" --config "$TMP/missing.conf" check > "$TMP/out" 2> "$TMP/err"; then fail 'missing config accepted'; fi
 grep -Fq 'Missing config' "$TMP/err" || fail 'missing config diagnostic absent'
