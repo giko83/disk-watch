@@ -23,6 +23,27 @@ Media and Data Integrity Errors:    0
 Self-test status: Extended self-test in progress (13% completed)
 TEXT
  exit 8 ;;
+metrics_nvme)
+ printf '%s\n' 'Model Number:     Sample NVMe' 'Serial Number:    METRICS-NVME' \
+   'NVMe Version: 1.4' 'Temperature: 40 Celsius' 'Percentage Used: 112%' \
+   "Data Units Written: ${METRIC_COUNTER:?}"
+ ;;
+metrics_sata)
+ cat <<'TEXT'
+Device Model:     SATA test SSD
+Serial Number:    METRICS-SATA
+SATA Version is:  SATA 3.3
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+202 Percent_Lifetime_Remain 0x0032    084   084   000    Old_age   Always       -       0
+173 Avg_Block-Erase_Count   0x0032    098   098   000    Old_age   Always       -       123
+241 Total_LBAs_Written      0x0032    100   100   000    Old_age   Always       -       262144
+TEXT
+ if [[ ${METRIC_UNIT:-} == mib ]]; then
+   printf '%s\n' '242 Host_Writes_32MiB 0x0032 100 100 000 Old_age Always - 3'
+ elif [[ ${METRIC_UNIT:-} == lba ]]; then
+   printf '%s\n' 'Sector Sizes: 4096 bytes logical, 4096 bytes physical'
+ fi
+ ;;
 ata)
  cat <<'TEXT'
 Device Model:     ATA test disk
@@ -428,6 +449,7 @@ cmp -s "$TMP/retention-before-invalid" "$retention_state/health/snapshots.tsv" |
 real_awk=$(command -v awk)
 cat > "$TMP/bin/awk" <<MOCK_AWK
 #!/usr/bin/env bash
+if [[ \${FAIL_METRIC_MIGRATION:-0} == 1 && "\$*" == *"bytes_per_unit"* ]]; then exit 88; fi
 if [[ \${FAIL_RETENTION_AWK:-0} == 1 && "\$*" == *".snapshots-retain-input."* ]]; then exit 87; fi
 exec "$real_awk" "\$@"
 MOCK_AWK
@@ -493,4 +515,75 @@ export SMART_SCENARIO=slash_placeholder
 bash "$script" health --device /dev/full --refresh --wake-ok --state-dir "$st" --format tsv > "$TMP/out"
 awk -F '\t' '$3=="wwn:5000cca444444444" {found=1} END {if (!found) exit 1}' "$TMP/out" || fail 'slash-delimited zero serial was accepted as stable ID'
 # Restore the scenario for subsequent fixtures.
+# Use a deterministic clock and counters beyond the exact range of awk numbers.
+cat > "$TMP/bin/date" <<'MOCK_DATE'
+#!/usr/bin/env bash
+printf '%s\n' "${METRIC_DATE:?}"
+MOCK_DATE
+chmod +x "$TMP/bin/date"
+metrics_state="$TMP/metrics state"
+metrics_refresh() {
+  METRIC_DATE="2026-11-30T09:00:$1Z" SMART_SCENARIO="$2" bash "$script" health \
+    --device "$3" --state-dir "$metrics_state" --refresh --wake-ok --format metrics-tsv > "$TMP/metrics"
+}
+# Simulate an existing 13-column history created by v0.1.0.
+mkdir -p "$metrics_state/health"
+metrics_db="$metrics_state/health/snapshots.tsv"
+cut -f 1-13 "$st/health/snapshots.tsv" | head -n 2 > "$metrics_db"
+cp "$metrics_db" "$TMP/legacy"
+bash "$script" report --state-dir "$metrics_state" --format metrics-tsv > "$TMP/metrics"
+awk -F '\t' 'NR==2 {exit !(NF==26 && $22=="unavailable" && $23=="derived" && $24=="reported" && $26=="unavailable")}' "$TMP/metrics" ||
+  fail 'legacy extended report mislabels old fields'
+cmp -s "$metrics_db" "$TMP/legacy" || fail 'read-only report migrated legacy history'
+if FAIL_METRIC_MIGRATION=1 METRIC_COUNTER=2000 metrics_refresh 01 metrics_nvme /dev/test-nvme 2>"$TMP/error"; then
+  fail 'failed legacy migration succeeded'
+fi
+grep -Fq 'Cannot migrate legacy SMART history' "$TMP/error" || fail 'missing migration failure diagnostic'
+cmp -s "$metrics_db" "$TMP/legacy" || fail 'failed migration changed legacy history'
+METRIC_COUNTER='18446744073709551615' metrics_refresh 01 metrics_nvme /dev/test-nvme
+cut -f 1-13 "$metrics_db" | sed -n '1,2p' > "$TMP/migrated"
+cmp -s "$TMP/migrated" "$TMP/legacy" || fail 'migration changed the legacy columns'
+METRIC_COUNTER='18446744073709551616' metrics_refresh 02 metrics_nvme /dev/test-nvme-renamed
+grep -Fq $'9444732965739290427392000\tderived\treported\tunavailable\t512000' "$TMP/metrics" || fail 'exact NVMe bytes or delta wrong'
+METRIC_COUNTER='0' metrics_refresh 03 metrics_nvme /dev/test-nvme
+grep -Fq $'\t0\tderived\treported\tunavailable\tunavailable' "$TMP/metrics" || fail 'reset inferred a delta or lost zero'
+METRIC_COUNTER='2,000' metrics_refresh 04 metrics_nvme /dev/test-nvme
+grep -Fq $'1024000000\tderived\treported\tunavailable\t1024000000' "$TMP/metrics" || fail 'reset did not establish new baseline'
+METRIC_COUNTER='2,01' metrics_refresh 05 metrics_nvme /dev/test-nvme
+grep -Fq $'nvme\tunavailable\tunavailable\tunavailable' "$TMP/metrics" || fail 'malformed NVMe grouping accepted'
+METRIC_COUNTER='2001' metrics_refresh 06 metrics_nvme /dev/test-nvme
+grep -Fq $'1024512000\tderived\treported\tunavailable\tunavailable' "$TMP/metrics" || fail 'delta crossed missing acquisition'
+METRIC_COUNTER='2002' metrics_refresh 06 metrics_nvme /dev/test-nvme
+grep -Fq $'1025024000\tderived\treported\tunavailable\tunavailable' "$TMP/metrics" || fail 'delta accepted identical timestamps'
+
+METRIC_UNIT=lba metrics_refresh 07 metrics_sata /dev/test-sata
+grep -Fq $'sata\tata_total_lbas_written\t262144\t4096\tata_percent_lifetime_remain\t084\tata_average_block_erase_count\t123\t1073741824\tderived\tderived\treported\tunavailable' "$TMP/metrics" ||
+  { cat "$TMP/metrics"; fail 'SATA LBA conversion, wear provenance or erase counter incorrect'; }
+METRIC_UNIT=mib metrics_refresh 08 metrics_sata /dev/test-sata
+grep -Fq $'ata_host_writes_32mib\t3\t33554432\tata_percent_lifetime_remain\t084\tata_average_block_erase_count\t123\t100663296\tderived\tderived\treported\tunavailable' "$TMP/metrics" ||
+  fail 'explicit MiB conversion or counter-source change incorrect'
+metrics_refresh 09 metrics_sata /dev/test-sata
+grep -Fq $'ata_total_lbas_written\t262144\tunavailable' "$TMP/metrics" || fail 'unknown LBA size dropped raw count'
+metrics_refresh 10 ata /dev/test-hdd
+grep -Fq $'ata\tunavailable\tunavailable\tunavailable' "$TMP/metrics" || fail 'HDD invented a write counter'
+metrics_refresh 11 scsi_usb /dev/test-bridge
+grep -Fq $'scsi\tunavailable\tunavailable\tunavailable' "$TMP/metrics" || fail 'USB bridge invented a write counter'
+probes_before=$(wc -l < "$TMP/calls")
+bash "$script" report --state-dir "$metrics_state" --format metrics-tsv > "$TMP/metrics"
+[[ $(wc -l < "$TMP/calls") -eq $probes_before ]] || fail 'extended report probed hardware'
+awk -F '\t' 'NF!=26 {exit 1}' "$TMP/metrics" || fail 'extended report has unstable column count'
+bash "$script" report --state-dir "$metrics_state" --format tsv > "$TMP/metrics"
+awk -F '\t' 'NF!=13 {exit 1}' "$TMP/metrics" || fail 'existing TSV format changed'
+
+no_smart_path="$TMP/without-smart"
+mkdir "$no_smart_path"
+bash_path=$(command -v bash)
+if PATH="$no_smart_path" "$bash_path" "$ROOT/disk-watch-health.sh" health --refresh --wake-ok \
+  --device /dev/mock --state-dir "$TMP/without-smart-state" --format metrics-tsv > "$TMP/metrics" 2> "$TMP/error"; then
+  fail 'extended refresh succeeded without smartctl'
+fi
+grep -Fq 'smartctl required only for live refresh' "$TMP/error" || fail 'missing smartctl diagnostic'
+[[ ! -e "$TMP/without-smart-state" ]] || fail 'missing smartctl created state'
+
+echo 'PASS: extended SMART metrics, exact large counters, legacy migration and reset-aware deltas'
 echo 'PASS: offline cached health, explicit wake guard, SMART exit-bitmask acquisition errors, NVMe/ATA and SCSI/USB identity, history, filters, storage and row validation'

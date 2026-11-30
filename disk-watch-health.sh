@@ -12,7 +12,7 @@ Usage: disk-watch.sh status|disks|health|history|report [options]
   report [--since YYYY-MM-DD]    Saved readings since date
 Options:
   --state-dir DIR    Override state storage
-  --format text|tsv  Text or stable TSV output (default: text)
+  --format text|tsv|metrics-tsv  Text, stable TSV, or extended SMART metrics
   --device ID        Explicit /dev path for refresh, or cached path/serial filter
   --refresh          Save a fresh SMART snapshot (health only)
   --wake-ok          Required with --refresh: SMART may spin up sleeping disks
@@ -41,7 +41,12 @@ while (($#)); do
   *) echo "Unknown option: $1" >&2; exit 2;;
  esac
 done
-[[ $format == text || $format == tsv ]] || { echo 'Use --format text|tsv' >&2; exit 2; }
+[[ $format == text || $format == tsv || $format == metrics-tsv ]] || {
+  echo 'Use --format text|tsv|metrics-tsv' >&2; exit 2;
+}
+[[ $format != metrics-tsv || $action != status ]] || {
+  echo 'Extended SMART metrics require disks, health, history or report' >&2; exit 2;
+}
 [[ -z $since || ( $action == report && $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ) ]] || { echo 'Use report --since YYYY-MM-DD' >&2; exit 2; }
 [[ -z $device || $action == history || $action == health ]] || { echo 'Only health/history accept --device' >&2; exit 2; }
 [[ $action != history || -n $device ]] || { echo 'history requires --device' >&2; exit 2; }
@@ -58,12 +63,100 @@ if ((refresh || wake)); then
 fi
 db="$state/health/snapshots.tsv"
 header=$'timestamp_utc\tdevice\tid\tmodel\thealth\ttemperature_c\tpower_on_hours\treallocated\tpending\tmedia_errors\tgb_written\twear_percent\tlast_test'
+storage_header="$header"$'	interface	write_counter	write_raw	bytes_per_unit	wear_counter	wear_raw	erase_counter	erase_raw'
+missing_metrics=$'unavailable	unavailable	unavailable	unavailable	unavailable	unavailable	unavailable	unavailable'
+# SMART counters can exceed the precision of awk numbers. Operate one decimal
+# digit at a time and keep the intermediate counter and byte values as strings.
+decimal_math='
+  function normalize(value) {
+    sub(/^0+/, "", value)
+    return value == "" ? "0" : value
+  }
+  function multiply(value, factor,    i, digit, carry, result) {
+    carry=0; result=""
+    for (i=length(value); i>0; i--) {
+      digit=substr(value,i,1)*factor+carry
+      result=(digit%10) result
+      carry=int(digit/10)
+    }
+    if (carry) result=sprintf("%d",carry) result
+    return normalize(result)
+  }
+  function difference(current, previous,    i, j, digit, borrow, result) {
+    current=normalize(current); previous=normalize(previous)
+    if (length(current)<length(previous) ||
+        (length(current)==length(previous) && ("x" current)<("x" previous))) return "unavailable"
+    borrow=0; result=""
+    j=length(previous)
+    for (i=length(current); i>0; i--) {
+      digit=substr(current,i,1)-(j>0 ? substr(previous,j,1) : 0)-borrow
+      borrow=(digit<0)
+      result=(digit+10*borrow) result
+      j--
+    }
+    return normalize(result)
+  }
+'
 clean() {
  local v=$1
  v=${v//$'\t'/ }
  v=${v//$'\n'/ }
  v=${v//$'\r'/ }
  printf '%s' "${v:0:180}"
+}
+# An existing nonempty history must use the legacy or extended schema. Check
+# before SMART access so an incompatible file never causes a disk wake-up.
+# A header without a terminating newline is incomplete and unsafe to append.
+snapshot_header_safe() {
+  [[ -s $db ]] || return 0
+  IFS= read -r existing_header < "$db" || return 1
+  [[ $existing_header == "$header" || $existing_header == "$storage_header" ]]
+}
+# Existing rows must match their header, valid UTC timestamps, recognized metric/status values and a final newline.
+# Otherwise an append can silently join a truncated last row or mix schemas.
+# This is a read-only check, repeated under the append lock.
+snapshot_rows_safe() {
+  [[ -s $db ]] || return 0
+  [[ $(tail -c 1 -- "$db"; printf '.') == $'\n.' ]] || return 1
+  awk -F '\t' '
+    # Validate UTC calendar timestamps without date(1) or external dependencies.
+    # This checks Gregorian day ranges (including leap years), not leap seconds.
+    function valid_utc(s, y, mo, d, h, mi, sec, days) {
+      if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) return 0
+      y=substr(s,1,4)+0; mo=substr(s,6,2)+0; d=substr(s,9,2)+0
+      h=substr(s,12,2)+0; mi=substr(s,15,2)+0; sec=substr(s,18,2)+0
+      if (y<1 || mo<1 || mo>12 || h>23 || mi>59 || sec>60) return 0
+      days=(mo==2 ? ((y%4==0 && (y%100!=0 || y%400==0)) ? 29 : 28) : ((mo==4 || mo==6 || mo==9 || mo==11) ? 30 : 31))
+      return d>=1 && d<=days
+    }
+    # These are the values the writer emits; reject corrupted numeric/status
+    # fields before a live probe, rather than mixing them into the history.
+    # NVMe percentage-used can legitimately exceed 100.
+    function valid_count(v) {return v == "unavailable" || v ~ /^[0-9]+$/}
+    function valid_written(v) {return v == "unavailable" || v ~ /^[0-9]+([.][0-9]+)?$/}
+    NR==1 {width=NF}
+    NR > 1 && (NF != width || $1 == "" || $2 == "" || $3 == "" || !valid_utc($1)) {exit 1}
+    NR > 1 && ($5 !~ /^(passed|failed|unavailable)$/ ||
+               $13 !~ /^(unavailable|in_progress|completed_ok|failed_or_interrupted)$/ ||
+               !valid_count($6) || !valid_count($7) || !valid_count($8) ||
+               !valid_count($9) || !valid_count($10) || !valid_written($11) ||
+               !valid_count($12)) {exit 1}
+    function raw_count(v) {return v ~ /^[0-9]+$/ && length(v)<=39}
+    NR>1 && width==21 {
+      if ($14 !~ /^(nvme|sata|ata|scsi|unavailable)$/) exit 1
+      if ($15=="unavailable") {if ($16!="unavailable" || $17!="unavailable") exit 1}
+      else if (!raw_count($16) ||
+        !(($15=="nvme_data_units_written" && $17=="512000") ||
+          ($15=="ata_host_writes_32mib" && $17=="33554432") ||
+          ($15=="ata_total_lbas_written" && ($17=="unavailable" ||
+           ($17 ~ /^[1-9][0-9]*$/ && $17>=512 && $17<=65536))))) exit 1
+      if ($18=="unavailable") {if ($19!="unavailable") exit 1}
+      else if (!raw_count($19) || $18 !~ /^(nvme_percentage_used|ata_percent_lifetime_remain)$/ ||
+               ($18=="ata_percent_lifetime_remain" && $19>100)) exit 1
+      if ($20=="unavailable") {if ($21!="unavailable") exit 1}
+      else if ($20!="ata_average_block_erase_count" || !raw_count($21)) exit 1
+    }
+  ' "$db"
 }
 if ((refresh)); then
   # Reject dot/dot-dot traversal and ambiguous repeated slashes before SMART access.
@@ -105,45 +198,6 @@ if ((refresh)); then
     [[ ! -L $state && ! -L "$state/health" ]] &&
     snapshot_single_link "$db" &&
     snapshot_single_link "$snapshot_lock"
-  }
-  # An existing nonempty history must use the exact current schema. Check
-  # before SMART access so an incompatible file never causes a disk wake-up.
-  # A header without a terminating newline is incomplete and unsafe to append.
-  snapshot_header_safe() {
-    [[ -s $db ]] || return 0
-    local existing_header
-    IFS= read -r existing_header < "$db" || return 1
-    [[ $existing_header == "$header" ]]
-  }
-  # Existing rows must have 13 fields, valid UTC timestamps, recognized metric/status values and a final newline.
-  # Otherwise an append can silently join a truncated last row or mix schemas.
-  # This is a read-only check, repeated under the append lock.
-  snapshot_rows_safe() {
-    [[ -s $db ]] || return 0
-    [[ $(tail -c 1 -- "$db"; printf '.') == $'\n.' ]] || return 1
-    awk -F '\t' '
-      # Validate UTC calendar timestamps without date(1) or external dependencies.
-      # This checks Gregorian day ranges (including leap years), not leap seconds.
-      function valid_utc(s, y, mo, d, h, mi, sec, days) {
-        if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) return 0
-        y=substr(s,1,4)+0; mo=substr(s,6,2)+0; d=substr(s,9,2)+0
-        h=substr(s,12,2)+0; mi=substr(s,15,2)+0; sec=substr(s,18,2)+0
-        if (y<1 || mo<1 || mo>12 || h>23 || mi>59 || sec>60) return 0
-        days=(mo==2 ? ((y%4==0 && (y%100!=0 || y%400==0)) ? 29 : 28) : ((mo==4 || mo==6 || mo==9 || mo==11) ? 30 : 31))
-        return d>=1 && d<=days
-      }
-      # These are the values the writer emits; reject corrupted numeric/status
-      # fields before a live probe, rather than mixing them into the history.
-      # NVMe percentage-used can legitimately exceed 100.
-      function valid_count(v) {return v == "unavailable" || v ~ /^[0-9]+$/}
-      function valid_written(v) {return v == "unavailable" || v ~ /^[0-9]+([.][0-9]+)?$/}
-      NR > 1 && (NF != 13 || $1 == "" || $2 == "" || $3 == "" || !valid_utc($1)) {exit 1}
-      NR > 1 && ($5 !~ /^(passed|failed|unavailable)$/ ||
-                 $13 !~ /^(unavailable|in_progress|completed_ok|failed_or_interrupted)$/ ||
-                 !valid_count($6) || !valid_count($7) || !valid_count($8) ||
-                 !valid_count($9) || !valid_count($10) || !valid_written($11) ||
-                 !valid_count($12)) {exit 1}
-    ' "$db"
   }
   snapshot_targets_safe || { echo 'Unsafe SMART snapshot storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
   snapshot_header_safe || { echo 'Incompatible SMART snapshot header; refusing to append' >&2; exit 1; }
@@ -190,15 +244,77 @@ if ((refresh)); then
   realloc=$(awk '$2=="Reallocated_Sector_Ct" && $10 ~ /^[0-9]+$/ {print $10; exit}' <<<"$raw")
   pending=$(awk '$2=="Current_Pending_Sector" && $10 ~ /^[0-9]+$/ {print $10; exit}' <<<"$raw")
   media=$(awk -F: '/^Media and Data Integrity Errors:/ {gsub(/[,[:space:]]/, "", $2); if($2 ~ /^[0-9]+$/) print $2; exit}' <<<"$raw")
-  wear=$(awk -F: '/^Percentage Used:/ {gsub(/[ %]/, "", $2); if($2 ~ /^[0-9]+$/) print $2; exit}' <<<"$raw")
-  gb=$(awk -F: '/^Data Units Written:/ {sub(/^[[:space:]]+/, "", $2); gsub(/,/, "", $2); split($2,a," "); if(a[1] ~ /^[0-9]+$/) printf "%.2f", a[1]*512000/1000000000; exit}' <<<"$raw")
+  metrics=$(awk '
+    function counter(v) {return v ~ /^[0-9]+$/ && length(v)<=39}
+    BEGIN {
+      OFS="\t"
+      interface=write_name=write_raw=factor=wear_name=wear_raw=erase_name=erase_raw="unavailable"
+    }
+    /^NVMe Version:|^SMART\/Health Information.*NVMe/ {interface="nvme"}
+    /^SATA Version is:/ {interface="sata"}
+    /^ATA Version is:/ && interface=="unavailable" {interface="ata"}
+    /^SMART Health Status:/ && interface=="unavailable" {interface="scsi"}
+    /^Data Units Written:/ {
+      value=$0
+      sub(/^Data Units Written:[[:space:]]*/, "", value)
+      split(value, parts, /[[:space:]]+/)
+      value=parts[1]
+      gsub(/,/, "", value)
+      if (counter(value) && (parts[1] ~ /^[0-9]+$/ ||
+          parts[1] ~ /^[0-9][0-9]?[0-9]?(,[0-9][0-9][0-9])+$/)) nvme_writes=value
+    }
+    /^Percentage Used:[[:space:]]*[0-9]+%[[:space:]]*$/ {
+      value=$0
+      gsub(/[^0-9]/, "", value)
+      if (counter(value)) nvme_wear=value
+    }
+    /^Sector Sizes?:[[:space:]]+[0-9]+ bytes logical/ {
+      sector_size=$3
+    }
+    $1 ~ /^[0-9]+$/ && $3 ~ /^0x[[:xdigit:]]+$/ {
+      if (interface=="unavailable") interface="ata"
+      if ($2=="Total_LBAs_Written" && counter($10)) ata_lbas=$10
+      if ($2=="Host_Writes_32MiB" && counter($10)) ata_mib=$10
+      if ($2=="Percent_Lifetime_Remain" && counter($4) && $4<=100) ata_wear=$4
+      if ($2 ~ /^(Avg|Average)_Block-Erase_Count$/ && counter($10)) ata_erase=$10
+    }
+    END {
+      if (nvme_writes!="" || nvme_wear!="") interface="nvme"
+      if (interface=="nvme") {
+        if (nvme_writes!="") {
+          write_name="nvme_data_units_written"; write_raw=nvme_writes; factor="512000"
+        }
+        if (nvme_wear!="") {wear_name="nvme_percentage_used"; wear_raw=nvme_wear}
+      } else if (interface=="ata" || interface=="sata") {
+        if (ata_mib!="") {
+          write_name="ata_host_writes_32mib"; write_raw=ata_mib; factor="33554432"
+        } else if (ata_lbas!="") {
+          write_name="ata_total_lbas_written"; write_raw=ata_lbas
+          if (sector_size>=512 && sector_size<=65536) factor=sprintf("%d",sector_size)
+        }
+        if (ata_erase!="") {erase_name="ata_average_block_erase_count"; erase_raw=ata_erase}
+        if (ata_wear!="") {wear_name="ata_percent_lifetime_remain"; wear_raw=ata_wear}
+      }
+      print interface,write_name,write_raw,factor,wear_name,wear_raw,erase_name,erase_raw
+    }
+  ' <<<"$raw")
+  IFS=$'\t' read -r interface write_counter write_raw bytes_per_unit \
+    wear_counter wear_raw erase_counter erase_raw <<<"$metrics"
+  gb=unavailable wear=unavailable
+  if [[ $bytes_per_unit != unavailable ]]; then
+    gb=$(awk -v value="$write_raw" -v factor="$bytes_per_unit" 'BEGIN {printf "%.2f", value*factor/1000000000}')
+  fi
+  case $wear_counter in
+    nvme_percentage_used) wear=$wear_raw ;;
+    ata_percent_lifetime_remain) wear=$((100 - 10#$wear_raw)) ;;
+  esac
   last_test=unavailable
   if grep -Eq 'Self-test status:.*in progress|Self-test execution status:.*in progress' <<<"$raw"; then last_test=in_progress
   elif grep -Eq '^#[[:space:]]*1[[:space:]]' <<<"$raw"; then
     last_test=$(awk '/^#[[:space:]]*1[[:space:]]/ {if($0 ~ /Completed without error/) print "completed_ok"; else if ($0 ~ /failure|Failed|Completed:/) print "failed_or_interrupted"; else print "unavailable"; exit}' <<<"$raw")
   fi
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  fields=("$stamp" "$device" "$id" "${model:-unavailable}" "$health" "${temp:-unavailable}" "${hours:-unavailable}" "${realloc:-unavailable}" "${pending:-unavailable}" "${media:-unavailable}" "${gb:-unavailable}" "${wear:-unavailable}" "$last_test")
+  fields=("$stamp" "$device" "$id" "${model:-unavailable}" "$health" "${temp:-unavailable}" "${hours:-unavailable}" "${realloc:-unavailable}" "${pending:-unavailable}" "${media:-unavailable}" "${gb:-unavailable}" "${wear:-unavailable}" "$last_test" "$interface" "$write_counter" "$write_raw" "$bytes_per_unit" "$wear_counter" "$wear_raw" "$erase_counter" "$erase_raw")
   for i in "${!fields[@]}"; do fields[$i]=$(clean "${fields[$i]}"); done
   umask 077
   mkdir -p -- "$state/health"
@@ -209,7 +325,8 @@ if ((refresh)); then
   snapshot_targets_safe || { echo 'Unsafe SMART snapshot storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
   snapshot_header_safe || { echo 'Incompatible SMART snapshot header; refusing to append' >&2; exit 1; }
   snapshot_rows_safe || { echo 'Malformed SMART snapshot rows; refusing to append' >&2; exit 1; }
-  if ((retain_set)); then
+  if ((retain_set)) || [[ -s $db && $existing_header == "$header" ]]; then
+    # Migration and retention use the same lock and staged replacement.
     # Retention is explicitly requested, never automatic. Build the complete
     # candidate in a private file, keep the last N rows for each saved ID in
     # append order, then atomically replace the history under the same lock.
@@ -223,25 +340,38 @@ if ((refresh)); then
     retention_input=$(mktemp "$state/health/.snapshots-retain-input.XXXXXXXX") || {
       echo 'Cannot stage retained SMART history' >&2; exit 1;
     }
-    retention_output=$(mktemp "$state/health/.snapshots-retain-output.XXXXXXXX") || {
-      echo 'Cannot stage retained SMART history' >&2; exit 1;
-    }
+    if ((retain_set)); then
+      retention_output=$(mktemp "$state/health/.snapshots-retain-output.XXXXXXXX") || {
+        echo 'Cannot stage retained SMART history' >&2; exit 1;
+      }
+    fi
     if [[ -s $db ]]; then
-      cat -- "$db" > "$retention_input" || { echo 'Cannot read SMART history for retention' >&2; exit 1; }
+      if [[ $existing_header == "$header" ]]; then
+        awk -v header="$storage_header" -v missing="$missing_metrics" '
+          NR==1 {print header; next}
+          {print $0 "\t" missing}
+        ' "$db" > "$retention_input" || { echo 'Cannot migrate legacy SMART history' >&2; exit 1; }
+      else
+        cat -- "$db" > "$retention_input" || { echo 'Cannot read SMART history for retention' >&2; exit 1; }
+      fi
     else
-      printf '%s\n' "$header" > "$retention_input" || { echo 'Cannot stage SMART history header' >&2; exit 1; }
+      printf '%s\n' "$storage_header" > "$retention_input" || { echo 'Cannot stage SMART history header' >&2; exit 1; }
     fi
     (IFS=$'\t'; printf '%s\n' "${fields[*]}") >> "$retention_input" || {
       echo 'Cannot stage new SMART snapshot' >&2; exit 1;
     }
     # First pass counts each ID, second pass retains only its newest N rows.
     # No -v ID interpolation: firmware serials may contain backslashes.
-    if ! awk -F '\t' -v max="$retain" '
+    if ((retain_set)) && ! awk -F '\t' -v max="$retain" '
       FNR==NR {if (FNR>1) total[$3]++; next}
       FNR==1 {print; next}
       {seen[$3]++; if (seen[$3] > total[$3]-max) print}
     ' "$retention_input" "$retention_input" > "$retention_output"; then
       echo 'Cannot build retained SMART history; existing history preserved' >&2; exit 1
+    fi
+    if ((!retain_set)); then
+      retention_output=$retention_input
+      retention_input=''
     fi
     [[ -s $retention_output ]] || { echo 'Empty retained SMART history; refusing replacement' >&2; exit 1; }
     chmod 600 -- "$retention_output" || { echo 'Cannot protect retained SMART history' >&2; exit 1; }
@@ -251,11 +381,11 @@ if ((refresh)); then
     }
     mv -f -- "$retention_output" "$db" || { echo 'Cannot publish retained SMART history' >&2; exit 1; }
     retention_output=''
-    rm -f -- "$retention_input"
+    [[ -z $retention_input ]] || rm -f -- "$retention_input"
     retention_input=''
     trap - EXIT
   else
-    [[ -s $db ]] || printf '%s\n' "$header" > "$db"
+    [[ -s $db ]] || printf '%s\n' "$storage_header" > "$db"
     (IFS=$'\t'; printf '%s\n' "${fields[*]}") >> "$db"
     chmod 600 "$db"
   fi
@@ -287,14 +417,62 @@ if [[ $action == status ]]; then
   fi
   exit 0
 fi
-if [[ $format == tsv ]]; then printf '%s\n' "$header"; fi
+if [[ $format == tsv ]]; then printf '%s\n' "$header"
+elif [[ $format == metrics-tsv ]]; then
+  printf '%s\t%s\n' "$storage_header" $'write_bytes\twrite_provenance\twear_provenance\terase_provenance\twrite_delta_bytes'
+fi
 if [[ ! -s $db ]]; then
   [[ $format != text ]] || echo 'SMART history: unavailable (no saved snapshots).'
   exit 0
 fi
+# Extended output is computed from one history stream so filtering never
+# changes which sample supplied a baseline. Serial and model must agree.
+if [[ $format == metrics-tsv ]]; then
+  snapshot_header_safe && snapshot_rows_safe || {
+    echo 'Invalid SMART snapshot history; cannot report extended metrics' >&2; exit 1;
+  }
+  SMART_FILTER=$device awk -F '\t' -v action="$action" -v since="$since" -v missing="$missing_metrics" "$decimal_math"'
+    BEGIN {OFS=FS; wanted=ENVIRON["SMART_FILTER"]}
+    NR==1 {next}
+    {
+      base=$0
+      if (NF==13) {
+        base=$0 FS missing
+        write_kind=($11=="unavailable" ? "unavailable" : "derived")
+        wear_kind=($12=="unavailable" ? "unavailable" : "reported")
+        bytes=erase_kind=delta="unavailable"
+        delete previous[$3]
+      } else {
+        write_kind=wear_kind=erase_kind=bytes=delta="unavailable"
+        if ($17!="unavailable") {
+          bytes=multiply($16,$17)
+          write_kind="derived"
+        }
+        if ($15=="unavailable" && $11!="unavailable") write_kind="derived"
+        if ($18=="nvme_percentage_used" || ($18=="unavailable" && $12!="unavailable")) wear_kind="reported"
+        if ($18=="ata_percent_lifetime_remain") wear_kind="derived"
+        if ($20!="unavailable") erase_kind="reported"
+        if ($3 !~ /^\/dev\// && $4!="unavailable" && $17!="unavailable") {
+          signature=$4 SUBSEP $15 SUBSEP $17
+          if ($3 in previous && $1>recorded_at[$3] && signature==source[$3]) {
+            increment=difference($16,previous[$3])
+            if (increment!="unavailable") delta=multiply(increment,$17)
+          }
+          previous[$3]=$16; recorded_at[$3]=$1; source[$3]=signature
+        } else delete previous[$3]
+      }
+      row=base OFS bytes OFS write_kind OFS wear_kind OFS erase_kind OFS delta
+      if (wanted!="" && $2!=wanted && $3!=wanted) next
+      if (action=="disks" || action=="health") latest[$3]=row
+      else if (since=="" || substr($1,1,10)>=since) print row
+    }
+    END {for (id in latest) print latest[id]}
+  ' "$db" | { if [[ $action == disks || $action == health ]]; then sort -t $'\t' -k3,3; else cat; fi; }
+  exit 0
+fi
 # Format as compact records rather than a very wide TSV row in terminals.
 format_rows() {
-  if [[ $format == tsv ]]; then cat
+  if [[ $format == tsv ]]; then cut -f 1-13
   else awk -F '\t' 'NF>=13 {
     printf "Disk: %s (%s)\nLast seen: %s | SMART: %s | Last test: %s\n", $3,$4,$1,$5,$13;
     printf "Temp: %s C | Hours: %s | Reallocated: %s | Pending: %s\n", $6,$7,$8,$9;

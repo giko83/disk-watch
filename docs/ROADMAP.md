@@ -66,7 +66,7 @@ Last curated: 2026-11-03.
 | [#19](https://github.com/giko83/disk-watch/issues/19) | On-demand SMART tests | Safe short / long self-tests per specified disk |
 | [#20](https://github.com/giko83/disk-watch/issues/20) | Scheduled SMART tests | Configurable per-disk test cadence, opt-in and standby-aware |
 | [#21](https://github.com/giko83/disk-watch/issues/21) | SMART history | Persistent timestamped per-disk snapshots, tests and retention |
-| [#22](https://github.com/giko83/disk-watch/issues/22) | Disk write / wear metrics | Raw and normalized counters with units and unavailable semantics |
+| [#22](https://github.com/giko83/disk-watch/issues/22) | Disk write / wear metrics | Cached raw counters, provenance, exact byte conversion and reset-aware deltas via [extended TSV](health.md#extended-write-wear-and-erase-metrics) |
 | [#23](https://github.com/giko83/disk-watch/issues/23) | Stable drive IDs | WWN/serial/by-id mapping, USB/SAT capability matrix |
 | [#24](https://github.com/giko83/disk-watch/issues/24) | Safer upgrades | Preflight checks, backups, documented and tested rollback |
 
@@ -92,7 +92,7 @@ Last curated: 2026-11-03.
 ## Suggested implementation order
 
 1. **Identity and safe diagnostics:** #23 → #19. Know which disk is addressed, and only then permit an explicit self-test.
-2. **Persistent evidence:** #21 → #22 → #25 → #27. Record data before plotting or aggregating it.
+2. **Persistent evidence:** #21 → #25 → #27. Record data before plotting or aggregating it.
 3. **Sleep-safe scheduling:** #28 → #20. A user opt-in schedule should never defeat a configured never-wake policy.
 4. **Delivery and portability:** #24 and #18, maintaining the existing timer and config compatibility.
 5. **Alerts, exports and optional UI:** #26 → #30 → #31. Other improvements can be tackled independently.
