@@ -12,7 +12,8 @@ Usage: disk-watch.sh status|disks|health|history|report [options]
   report [--since YYYY-MM-DD]    Saved readings since date
 Options:
   --state-dir DIR    Override state storage
-  --format text|tsv|metrics-tsv  Text, stable TSV, or extended SMART metrics
+  --format text|tsv|metrics-tsv|csv|jsonl|prometheus
+                     Text, TSV, extended metrics, or read-only offline exports
   --device ID        Explicit /dev path for refresh, or cached path/serial filter
   --refresh          Save a fresh SMART snapshot (health only)
   --wake-ok          Required with --refresh: SMART may spin up sleeping disks
@@ -41,9 +42,8 @@ while (($#)); do
   *) echo "Unknown option: $1" >&2; exit 2;;
  esac
 done
-[[ $format == text || $format == tsv || $format == metrics-tsv ]] || {
-  echo 'Use --format text|tsv|metrics-tsv' >&2; exit 2;
-}
+case $format in text|tsv|metrics-tsv|csv|jsonl|prometheus) ;; *)
+  echo 'Use --format text|tsv|metrics-tsv|csv|jsonl|prometheus' >&2; exit 2;; esac
 [[ $format != metrics-tsv || $action != status ]] || {
   echo 'Extended SMART metrics require disks, health, history or report' >&2; exit 2;
 }
@@ -55,6 +55,107 @@ if ((retain_set)); then
   [[ $action == health && $refresh == 1 && $wake == 1 && -n $device ]] || {
     echo '--retain-per-disk requires health --device /dev/DEVICE --refresh --wake-ok' >&2; exit 2;
   }
+fi
+# Read-only exports (#30): render the extended metrics stream; nothing is
+# written, installed or sent, and smartctl/journalctl are never called.
+if [[ $format == csv || $format == jsonl || $format == prometheus ]]; then
+  [[ $action != status && $refresh == 0 && $wake == 0 ]] || {
+    echo "--format $format is a read-only export for disks, health, history or report" >&2; exit 2;
+  }
+  [[ $format != prometheus || $action == disks || $action == health ]] || {
+    echo 'Prometheus textfile export supports only disks or health (latest reading per disk)' >&2; exit 2;
+  }
+  export_awk='
+    function esc_json(v,   o,i,c,n) {
+      o=""
+      for (i=1;i<=length(v);i++) {
+        c=substr(v,i,1)
+        if (c=="\\") o=o "\\\\"; else if (c=="\"") o=o "\\\""
+        else if (c ~ /[[:cntrl:]]/) o=o sprintf("\\u%04x", ord[c])
+        else o=o c
+      }
+      return o
+    }
+    function esc_label(v,   o,i,c) {
+      o=""
+      for (i=1;i<=length(v);i++) {
+        c=substr(v,i,1)
+        if (c=="\\") o=o "\\\\"; else if (c=="\"") o=o "\\\""; else if (c ~ /[[:cntrl:]]/) o=o " "; else o=o c
+      }
+      return o
+    }
+    function csv_cell(v, col) {
+      # Neutralise spreadsheet formula injection from device-supplied text.
+      if (textcol[col] && v ~ /^[=+@\t-]/) v="\047" v
+      if (v ~ /[",\r\n]/ || v ~ /^[ ]|[ ]$/) { gsub(/"/, "\"\"", v); v="\"" v "\"" }
+      return v
+    }
+    function epoch(ts,   y,m,d,h,mi,sec,era,yoe,doy,doe,days) {
+      y=substr(ts,1,4)+0; m=substr(ts,6,2)+0; d=substr(ts,9,2)+0
+      h=substr(ts,12,2)+0; mi=substr(ts,15,2)+0; sec=substr(ts,18,2)+0
+      if (m<=2) y--
+      era=int(y/400); yoe=y-era*400
+      doy=int((153*(m+(m>2?-3:9))+2)/5)+d-1
+      doe=yoe*365+int(yoe/4)-int(yoe/100)+doy
+      days=era*146097+doe-719468
+      return days*86400+h*3600+mi*60+sec
+    }
+    function metric(name, help, col, row,   v) {
+      v=row[col]
+      if (v=="unavailable" || v !~ /^[0-9]+(\.[0-9]+)?$/) return
+      if (!(name in seen)) { printf "# HELP %s %s\n# TYPE %s gauge\n", name, help, name; seen[name]=1 }
+      printf "%s{%s} %s\n", name, labels, v
+    }
+    BEGIN {
+      OFS=","; fmt=ENVIRON["EXPORT_FORMAT"]
+      for (k=1;k<32;k++) ord[sprintf("%c",k)]=k; ord[sprintf("%c",127)]=127
+      split("device id model health last_test interface write_counter wear_counter erase_counter write_provenance wear_provenance erase_provenance timestamp_utc", t, " ")
+      for (k in t) textcol[t[k]]=1
+      split("temperature_c power_on_hours reallocated pending media_errors gb_written wear_percent write_raw bytes_per_unit wear_raw erase_raw write_bytes write_delta_bytes", nn, " ")
+      for (k in nn) numcol[nn[k]]=1
+    }
+    NR==1 { for (i=1;i<=NF;i++) name[i]=$i; n=NF
+      if (fmt=="csv") { line=""; for (i=1;i<=n;i++) line=line (i>1?",":"") name[i]; print line }
+      if (fmt=="prometheus") print "# Disk Watch textfile export; unavailable values are omitted, never zero."
+      next }
+    fmt=="csv" { line=""; for (i=1;i<=n;i++) { line=line (i>1?",":"") csv_cell($i, name[i]) } print line }
+    fmt=="jsonl" {
+      line="{"
+      for (i=1;i<=n;i++) {
+        v=$i
+        if (v=="unavailable") out="null"
+        else if ((name[i] in numcol) && v ~ /^[0-9]+(\.[0-9]+)?$/ && length(v)<=15) out=v
+        else out="\"" esc_json(v) "\""
+        line=line (i>1?",":"") "\"" name[i] "\":" out
+      }
+      print line "}"
+    }
+    fmt=="prometheus" {
+      for (i=1;i<=n;i++) row[name[i]]=$i
+      labels="id=\"" esc_label(row["id"]) "\",device=\"" esc_label(row["device"]) "\",model=\"" esc_label(row["model"]) "\""
+      if (row["timestamp_utc"] ~ /^[0-9][0-9][0-9][0-9]-/) {
+        if (!("disk_watch_smart_snapshot_timestamp_seconds" in seen)) { print "# HELP disk_watch_smart_snapshot_timestamp_seconds UTC time of the saved SMART snapshot\n# TYPE disk_watch_smart_snapshot_timestamp_seconds gauge"; seen["disk_watch_smart_snapshot_timestamp_seconds"]=1 }
+        printf "disk_watch_smart_snapshot_timestamp_seconds{%s} %d\n", labels, epoch(row["timestamp_utc"])
+      }
+      if (row["health"]=="passed" || row["health"]=="failed") {
+        if (!("disk_watch_smart_health_passed" in seen)) { print "# HELP disk_watch_smart_health_passed 1 if firmware overall SMART assessment passed, 0 if failed; not a reliability guarantee\n# TYPE disk_watch_smart_health_passed gauge"; seen["disk_watch_smart_health_passed"]=1 }
+        printf "disk_watch_smart_health_passed{%s} %d\n", labels, (row["health"]=="passed")
+      }
+      metric("disk_watch_smart_temperature_celsius", "Reported temperature", "temperature_c", row)
+      metric("disk_watch_smart_power_on_hours", "Reported power-on hours", "power_on_hours", row)
+      metric("disk_watch_smart_reallocated_sectors", "Reported reallocated sectors", "reallocated", row)
+      metric("disk_watch_smart_pending_sectors", "Reported pending sectors", "pending", row)
+      metric("disk_watch_smart_media_errors", "Reported media errors", "media_errors", row)
+      metric("disk_watch_smart_wear_percent", "Reported or derived wear percentage", "wear_percent", row)
+      metric("disk_watch_smart_written_bytes", "Derived total bytes written", "write_bytes", row)
+    }'
+  export_args=("$action" --format metrics-tsv --state-dir "$state")
+  [[ -z $device ]] || export_args+=(--device "$device")
+  [[ -z $since ]] || export_args+=(--since "$since")
+  EXPORT_FORMAT=$format
+  export EXPORT_FORMAT
+  bash "${BASH_SOURCE[0]}" "${export_args[@]}" | awk -F '\t' "$export_awk"
+  exit
 fi
 if ((refresh || wake)); then
   [[ $action == health && $refresh == 1 && $wake == 1 && -n $device ]] || {

@@ -585,5 +585,44 @@ fi
 grep -Fq 'smartctl required only for live refresh' "$TMP/error" || fail 'missing smartctl diagnostic'
 [[ ! -e "$TMP/without-smart-state" ]] || fail 'missing smartctl created state'
 
+# CSV, JSONL and Prometheus textfile exports (#30): read-only renderings.
+export_state="$TMP/export-state"; mkdir -p "$export_state/health"
+{
+  printf 'timestamp_utc\tdevice\tid\tmodel\thealth\ttemperature_c\tpower_on_hours\treallocated\tpending\tmedia_errors\tgb_written\twear_percent\tlast_test\n'
+  printf '2026-11-30T09:00:01Z\t/dev/sda\tSN"1\t=Evil, "M"\\x\tpassed\t40\t100\t0\tunavailable\t0\t1.02\t12\tunavailable\n'
+  printf '2026-12-01T00:00:00Z\t/dev/sdb\tWWN-2\tCtl\x01Model\tfailed\tunavailable\t5\t3\t2\t1\tunavailable\tunavailable\tcompleted_ok\n'
+} > "$export_state/health/snapshots.tsv"
+export_before=$(cksum < "$export_state/health/snapshots.tsv")
+probes_before=$(wc -l < "$TMP/calls")
+bash "$script" disks --state-dir "$export_state" --format csv > "$TMP/e.csv"
+head -n 1 "$TMP/e.csv" | grep -Fq 'timestamp_utc,device,id,model,health' || fail 'CSV header missing'
+grep -Fq '"SN""1","'"'"'=Evil, ""M""\x"' "$TMP/e.csv" || fail 'CSV quoting or formula neutralisation incorrect'
+grep -Fq ',unavailable,0,1.02,12,' "$TMP/e.csv" || fail 'CSV did not keep literal unavailable'
+bash "$script" disks --state-dir "$export_state" --format jsonl > "$TMP/e.jsonl"
+[[ $(wc -l < "$TMP/e.jsonl") -eq 2 ]] || fail 'JSONL must have one object per disk'
+grep -Fq '"id":"SN\"1","model":"=Evil, \"M\"\\x"' "$TMP/e.jsonl" || fail 'JSON escaping incorrect'
+grep -Fq '"temperature_c":null' "$TMP/e.jsonl" || fail 'JSON unavailable not null'
+grep -Fq 'Ctl\u0001Model' "$TMP/e.jsonl" || fail 'JSON control character not escaped'
+grep -Fq '"pending":null,"media_errors":0' "$TMP/e.jsonl" || fail 'JSON missing value mistaken for zero'
+bash "$script" history --state-dir "$export_state" --device WWN-2 --format jsonl | grep -Fq '"id":"WWN-2"' || fail 'history JSONL filter'
+bash "$script" report --state-dir "$export_state" --since 2026-12-01 --format csv | awk 'END{exit NR!=2}' || fail 'report CSV since filter'
+bash "$script" health --state-dir "$export_state" --format prometheus > "$TMP/e.prom"
+grep -Fq 'disk_watch_smart_snapshot_timestamp_seconds{id="SN\"1",device="/dev/sda",model="=Evil, \"M\"\\x"} '1796029201 "$TMP/e.prom" || fail 'Prometheus timestamp or label escaping'
+grep -Fq 'disk_watch_smart_health_passed{id="WWN-2",device="/dev/sdb",model="Ctl Model"} 0' "$TMP/e.prom" || fail 'Prometheus health gauge'
+! grep -Fq 'disk_watch_smart_temperature_celsius{id="WWN-2"' "$TMP/e.prom" || fail 'Prometheus emitted unavailable as a value'
+! grep -Fq 'disk_watch_smart_pending_sectors{id="SN' "$TMP/e.prom" || fail 'Prometheus emitted unavailable pending'
+grep -Fq 'disk_watch_smart_pending_sectors{id="WWN-2",device="/dev/sdb",model="Ctl Model"} 2' "$TMP/e.prom" || fail 'Prometheus pending value'
+[[ $(cksum < "$export_state/health/snapshots.tsv") == "$export_before" ]] || fail 'export modified history'
+[[ $(wc -l < "$TMP/calls") -eq $probes_before ]] || fail 'export probed hardware'
+# Invalid combinations and empty state.
+for bad in "status --format csv" "history --device x --format prometheus" "report --format prometheus" "health --device /dev/x --refresh --wake-ok --format jsonl"; do
+  # shellcheck disable=SC2086
+  if bash "$script" $bad --state-dir "$export_state" >/dev/null 2>&1; then fail "export accepted invalid combination: $bad"; fi
+done
+bash "$script" disks --state-dir "$TMP/empty-export" --format csv | awk 'END{exit NR!=1}' || fail 'empty CSV should contain header only'
+[[ -z $(bash "$script" disks --state-dir "$TMP/empty-export" --format jsonl) ]] || fail 'empty JSONL should be empty'
+[[ ! -e "$TMP/empty-export" ]] || fail 'export created state'
+echo 'PASS: CSV, JSONL and Prometheus exports (escaping, missing data, read-only)'
+
 echo 'PASS: extended SMART metrics, exact large counters, legacy migration and reset-aware deltas'
 echo 'PASS: offline cached health, explicit wake guard, SMART exit-bitmask acquisition errors, NVMe/ATA and SCSI/USB identity, history, filters, storage and row validation'

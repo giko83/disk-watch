@@ -71,7 +71,7 @@ Preserve the original history and investigate the schema or damaged rows before 
 
 Unavailable information is printed literally as `unavailable`, **never as zero**. `gb_written` is an approximate decimal-GB display rounded to two places. Extended output includes exact integer byte conversion when supported. `last_test` is a coarse indicator from the available SMART text, not a complete timestamped self-test log. `health=passed` only reflects the SMART firmware overall assessment and **does not certify disk reliability**; check pending/reallocated sectors and errors independently. Firmware attributes differ between SATA, NVMe and USB bridges, and unsupported fields remain unavailable. The serial parser accepts both `Serial Number:` and `Serial number:` labels in smartctl text (common in SCSI/USB reports) and trims surrounding whitespace. If no serial is provided, a 16-hex-digit `LU WWN Device Id:` or `WWN Device Id:` (spaces ignored, hex lowercased) is used as `wwn:<hex>`. Common non-unique serial placeholders (`UNKNOWN`, `N/A`, `NONE`, `UNAVAILABLE`, `NOT AVAILABLE`, `NOT SPECIFIED`, `To Be Filled By O.E.M.`, and zero-only or all-`F` serials; case-insensitive) are ignored; a valid WWN can then be used instead. All-zero and all-`F` WWNs (including spaced smartctl output) are also ignored as non-unique sentinel identifiers. An unusable or absent WWN falls back to the explicit device path, which is not stable across reboots. Existing real serial-based IDs retain precedence, so older history is not silently relabeled. This parses an identifier already present in an explicitly requested SMART report; it does not discover /dev/disk/by-id links, verify WWN uniqueness, or determine whether a USB bridge supports safe standby probing.
 
-The CSV/JSONL export, full historical SMART self-test log, automatic snapshot schedule, per-drive never-wake policies and fleet-wide aggregate health assessment are tracked by separate roadmap issues. This implementation does not automatically collect new snapshots. Reports are local and read-only; `status` shows `last_alert: unavailable` until a future issue persists alert history.
+Full historical SMART self-test log, automatic snapshot schedule, per-drive never-wake policies and fleet-wide aggregate health assessment are tracked by separate roadmap issues. This implementation does not automatically collect new snapshots. Reports are local and read-only; `status` shows `last_alert: unavailable` until a future issue persists alert history.
 
 ## Extended write, wear and erase metrics
 
@@ -95,6 +95,25 @@ This read-only format adds the following fields after the original thirteen colu
 A decreasing counter marks a reset or possible wrap. Its delta is unavailable and that sample establishes a new baseline. Missing counters, volatile device-path IDs, changed scales and non-increasing timestamps also produce unavailable deltas. Retention can remove the previous sample. Erase averages cannot be converted into bytes deleted, TRIM counts or total NAND erases. All unavailable fields use the literal `unavailable`.
 
 `--format tsv` retains its original thirteen columns. A release older than this schema cannot append to a migrated history. Before downgrading, keep a private copy of the extended file and prepare a legacy copy using `cut -f 1-13` while no refresh is running. This retains the original public fields.
+
+## CSV, JSONL and Prometheus textfile export (#30)
+
+```sh
+disk-watch.sh disks --format csv > disks.csv
+disk-watch.sh history --device MY-DISK-SERIAL --format jsonl > history.jsonl
+disk-watch.sh report --since 2026-10-01 --format csv > report.csv
+disk-watch.sh health --format prometheus > /var/lib/node_exporter/textfile/disk_watch.prom   # optional, manual
+```
+
+Exports are read-only renderings of the saved history. They never call `smartctl` or `journalctl`, never create or modify state, cannot be combined with `--refresh`/`--wake-ok`, and are not available for `status`. They use only Bash and awk (no Python, Node or `jq`). Output goes to stdout; Disk Watch never installs a collector, timer or Prometheus configuration. Redirecting to a node_exporter textfile directory is a manual step; write to a temporary file and `mv` it if the collector may read concurrently.
+
+**Schema (CSV and JSONL):** the 26 `--format metrics-tsv` columns, same names and order (13 original fields followed by the write, wear and erase fields; see above). Timestamps are UTC `YYYY-MM-DDTHH:MM:SSZ`. Units are in the column names or as documented above (`temperature_c` in °C, `gb_written` in decimal GB, `*_bytes` in bytes).
+
+- **CSV:** header row, RFC 4180 quoting (CRLF is not added; lines end in LF). Missing data is the literal `unavailable`, never an empty cell or zero. Text columns beginning with `=`, `+`, `-` or `@` are prefixed with `'` so that spreadsheets do not execute device-supplied strings as formulas; this alters those values.
+- **JSONL:** one JSON object per line, no header. Missing data is `null`. Numeric metric columns are JSON numbers when they have at most 15 digits, otherwise strings (to avoid precision loss in 64-bit counters). IDs, models and statuses are always strings. Control characters are escaped.
+- **Prometheus textfile** (`disks` and `health` only; latest reading per disk): gauges `disk_watch_smart_snapshot_timestamp_seconds`, `disk_watch_smart_health_passed` (1 passed, 0 failed), `..._temperature_celsius`, `..._power_on_hours`, `..._reallocated_sectors`, `..._pending_sectors`, `..._media_errors`, `..._wear_percent` and `..._written_bytes`, labelled `id`, `device`, `model`. Unavailable values are **omitted**, not exported as zero. Samples are the last saved snapshot, not live; use the snapshot timestamp metric to detect stale data.
+
+Exports contain disk serials/WWNs and model names (the same data as `snapshots.tsv`), but no Telegram tokens or configuration. Treat them as private when sharing. Verified offline with mocked history (`bash tests/test-health.sh`): escaping, missing data, filters, empty history, invalid option combinations, no hardware calls and unchanged history. Not verified on real hardware, node_exporter or Prometheus servers. Snapshot events other than SMART rows (journal alerts) are not yet persisted and therefore not exported.
 
 ## Format, privacy and retention
 
