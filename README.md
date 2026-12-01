@@ -185,6 +185,7 @@ bash tests/test-install-preflight.sh
 bash tests/test-update.sh
 bash tests/test-health.sh
 bash tests/test-alerts.sh
+bash tests/test-events.sh
 bash tests/test-backup.sh
 bash tests/test-verify-snapshot.sh
 ```
