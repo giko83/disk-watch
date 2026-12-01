@@ -5,6 +5,7 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 ## Unreleased
 
 ### Added
+- Add `disk-watch.sh alerts [--dry-run]` (#26): threshold, growth-against-baseline, cooldown and recovery alerts over saved SMART snapshots (temperature, pending/reallocated sectors, media errors, wear, failed health) with prudent defaults, per-device overrides and one aggregated message per run. New/escalated/repeated/recovered events are distinguishable; critical events repeat every 6 h by default; unknown values never alert or clear. Existing raw kernel alerts are unchanged. Offline mocked tests only; it does not poll SMART and is not scheduled automatically.
 - Add read-only `--format csv|jsonl|prometheus` exports for `disks`, `health`, `history` and `report` (Prometheus textfile: `disks`/`health` only) (#30). Stable 26-column schema, literal `unavailable`/`null` for missing data, CSV formula neutralisation, JSON/label escaping; unavailable values are never exported as zero. Bash/awk only; no collector is installed. Offline mocked tests; not validated against real node_exporter or hardware.
 - Report cached SMART write bytes, wear and exposed erase cycles with raw counters, provenance and reset-aware write deltas (#22). Legacy TSV output remains stable. Valid legacy history migrates on explicit refresh.
 - Build and verify the portable archive and checksum in pull requests and attach both assets to explicitly published GitHub releases (#18). Offline tests cover missing `journalctl` with a missing or existing cursor.

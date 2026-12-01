@@ -42,6 +42,7 @@ jobs:
           bash tests/test-verify-snapshot.sh
           bash tests/test-update.sh
           bash tests/test-health.sh
+          bash tests/test-alerts.sh
 
   debian-offline:
     name: Offline smoke / Debian ${{ matrix.debian }}
