@@ -8,6 +8,8 @@ Source of truth for planned work: [GitHub Issues](https://github.com/giko83/disk
 
 Last curated: 2026-11-03.
 
+**#26 alerts:** `alerts [--dry-run]` implemented over saved snapshots (docs/alerts.md); alerts depend on snapshots being collected explicitly, since no scheduled SMART polling exists.
+
 **#30 CSV/JSONL/Prometheus export:** read-only `--format csv|jsonl|prometheus` implemented over saved SMART snapshots (see docs/health.md). Alert/event history export awaits persisted events.
 
 **Partial #23 separator-formatted placeholder serials:** Slash-delimited all-zero/all-F serials are also rejected (offline fixture); serials consisting entirely of zeroes or F characters separated by punctuation/whitespace are rejected as cache IDs, allowing valid WWN fallback. Offline fixture covers an all-zero USB-style serial. No USB bridge capability detection, by-id discovery, never-wake guarantee or hardware validation; #23 remains open.

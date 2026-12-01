@@ -11,7 +11,7 @@ esac
 # Parse portable CLI options before reading configuration or touching state.
 usage() {
   cat <<'USAGE'
-Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart]
+Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|alerts [--dry-run]]
        disk-watch.sh status|disks|health|history|report [options] (see docs/health.md)
 
   check     Scan new kernel messages once (alias of scan; suitable for cron).
@@ -19,6 +19,10 @@ Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|sma
   scan      Scan new kernel messages (also the default command).
   test      Send a notification test.
   smart     Forward a smartd notification.
+  alerts    Evaluate saved SMART snapshots against thresholds and notify only on
+            new, escalated, repeated (after cooldown) or recovered conditions.
+            --dry-run prints the decisions without notifying or saving state.
+            Never calls smartctl or journalctl (see docs/alerts.md).
 
   --config FILE     Use a trusted Bash configuration file (default /etc/disk-watch.conf).
   --state-dir DIR   Keep cursor and lock files in DIR (default /var/lib/disk-watch).
@@ -32,6 +36,7 @@ USAGE
 cli_config=''
 cli_state_dir=''
 command_name=''
+dry_run=0
 while (($# > 0)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -43,6 +48,7 @@ while (($# > 0)); do
       if [[ $option == --config ]]; then cli_config=$2; else cli_state_dir=$2; fi
       shift 2
       ;;
+    --dry-run) dry_run=1; shift ;;
     -*)
       echo "Unknown option: $1" >&2
       usage >&2
@@ -58,13 +64,16 @@ while (($# > 0)); do
   esac
 done
 command_name=${command_name:-scan}
+[[ $dry_run == 0 || $command_name == alerts ]] || { echo '--dry-run is only valid with alerts' >&2; exit 2; }
 case "$command_name" in
-  init|scan|check|test|smart) ;;
+  init|scan|check|test|smart|alerts) ;;
   *) echo "Unknown command: $command_name" >&2; usage >&2; exit 2 ;;
 esac
 
 CONFIG=${cli_config:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ ! -r "$CONFIG" ]]; then echo "Missing config: $CONFIG" >&2; exit 1; fi
+# Per-device alert overrides may be set by the config (declared before sourcing).
+declare -A ALERT_DEVICE_THRESHOLDS=()
 # shellcheck source=/dev/null
 source "$CONFIG"
 HOST_LABEL=${HOST_LABEL:-$(hostname -s)}
@@ -106,6 +115,119 @@ $body" >/dev/null
       ;;
     *) echo "Unknown TRANSPORT: $TRANSPORT" >&2; return 1;;
   esac
+}
+
+# ---- Threshold/trend alerts over saved SMART snapshots (#26) -------------
+# Reads <state>/health/snapshots.tsv only; never probes disks or the journal.
+alert_default() {
+  case $1 in
+    TEMP_WARN) echo 55;; TEMP_CRIT) echo 65;;
+    PENDING_WARN) echo 1;; PENDING_CRIT) echo 20;;
+    REALLOCATED_GROWTH_WARN) echo 1;; REALLOCATED_GROWTH_CRIT) echo 20;;
+    MEDIA_ERRORS_GROWTH_WARN) echo 1;; MEDIA_ERRORS_GROWTH_CRIT) echo 10;;
+    WEAR_WARN) echo 80;; WEAR_CRIT) echo 95;;
+    *) echo off;;
+  esac
+}
+# threshold ID RULE -> integer or "off"; per-device override, then global, then default.
+alert_threshold() {
+  local id=$1 rule=$2 v global
+  v=${ALERT_DEVICE_THRESHOLDS["$id:$rule"]-}
+  if [[ -z $v ]]; then
+    global="ALERT_$rule"; v=${!global-}
+  fi
+  [[ -n $v ]] || v=$(alert_default "$rule")
+  [[ $v == off || $v =~ ^[0-9]{1,9}$ ]] || { echo "Invalid alert threshold for $id $rule: use an integer or off" >&2; return 1; }
+  printf '%s\n' "$v"
+}
+alerts_run() {
+  local db="$STATE_DIR/health/snapshots.tsv" statefile="$STATE_DIR/alerts.state"
+  local now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  local warn_cd=${ALERT_COOLDOWN_HOURS:-24} crit_cd=${ALERT_CRITICAL_REPEAT_HOURS:-6}
+  [[ $warn_cd =~ ^[0-9]{1,5}$ && $crit_cd =~ ^[0-9]{1,5}$ ]] || { echo 'ALERT_COOLDOWN_HOURS and ALERT_CRITICAL_REPEAT_HOURS must be integers' >&2; return 1; }
+  [[ $now =~ ^[0-9]+$ ]] || { echo 'Invalid DISK_WATCH_NOW_EPOCH' >&2; return 1; }
+  if [[ ! -s $db ]]; then echo 'No saved SMART snapshots; no alerts evaluated.'; return 0; fi
+  declare -A prev_level=() prev_time=() new_level=() new_time=()
+  local key lvl t
+  if [[ -f $statefile && ! -L $statefile ]]; then
+    while IFS=$'\t' read -r key lvl t; do
+      [[ $lvl == warn || $lvl == crit ]] && [[ $t =~ ^[0-9]+$ ]] || continue
+      prev_level[$key]=$lvl; prev_time[$key]=$t; new_level[$key]=$lvl; new_time[$key]=$t
+    done < "$statefile"
+  fi
+  local events='' id dev model ts health
+  # Fields: id device model timestamp health, then last/first pairs for temp, pending, reallocated, media_errors, wear.
+  while IFS=$'\t' read -r -a f; do
+    id=${f[0]} dev=${f[1]} model=${f[2]} ts=${f[3]} health=${f[4]}
+    local -a rules=(TEMP:5:abs PENDING:7:abs REALLOCATED:9:growth MEDIA_ERRORS:11:growth WEAR:13:abs)
+    local spec name idx kind last first cur warn crit gw gc level k d
+    # Health FAILED is always critical; no threshold applies.
+    local -a checks=("health:$([[ $health == failed ]] && echo crit || { [[ $health == passed ]] && echo ok || echo unknown; }):health FAILED")
+    for spec in "${rules[@]}"; do
+      IFS=: read -r name idx kind <<<"$spec"
+      last=${f[idx]} first=${f[idx+1]}
+      level=unknown
+      if [[ $last =~ ^[0-9]+$ ]]; then
+        level=ok
+        if [[ $kind == abs ]]; then
+          warn=$(alert_threshold "$id" "${name}_WARN") || return 1; crit=$(alert_threshold "$id" "${name}_CRIT") || return 1
+          [[ $warn == off || $last -lt $warn ]] || level=warn
+          [[ $crit == off || $last -lt $crit ]] || level=crit
+        elif [[ $first =~ ^[0-9]+$ ]]; then
+          gw=$(alert_threshold "$id" "${name}_GROWTH_WARN") || return 1; gc=$(alert_threshold "$id" "${name}_GROWTH_CRIT") || return 1
+          d=$((last-first)); ((d >= 0)) || d=0
+          [[ $gw == off || $d -lt $gw ]] || level=warn
+          [[ $gc == off || $d -lt $gc ]] || level=crit
+        fi
+      fi
+      if [[ $kind == growth ]]; then d="$last (baseline $first)"; else d="$last"; fi
+      checks+=("$name:$level:$name=$d")
+    done
+    for spec in "${checks[@]}"; do
+      IFS=: read -r name level d <<<"$spec"
+      key="$id:$name"
+      [[ $level != unknown ]] || continue   # unknown data never raises or clears alerts
+      local pl=${prev_level[$key]-} pt=${prev_time[$key]-0} kindev=''
+      if [[ $level == ok ]]; then
+        [[ -z $pl ]] || { kindev=RECOVERED; new_level[$key]=''; }
+      elif [[ -z $pl ]]; then kindev=NEW
+      elif [[ $pl == warn && $level == crit ]]; then kindev=ESCALATED
+      elif [[ $pl == crit && $level == warn ]]; then kindev=IMPROVED
+      else
+        local cd=$warn_cd; [[ $level == crit ]] && cd=$crit_cd
+        ((now - pt >= cd * 3600)) && kindev=REPEAT || kindev=''
+      fi
+      [[ -n $kindev ]] || continue
+      [[ $kindev == RECOVERED ]] || { new_level[$key]=$level; new_time[$key]=$now; }
+      events+="[$kindev] ${level^^} $dev ($id, ${model}): $d - snapshot $ts"$'\n'
+    done
+  done < <(awk -F '\t' '
+    function num(v) { return v ~ /^[0-9]+$/ ? v : "unavailable" }
+    NR>1 && NF>=13 {
+      id=$3; seen[id]=1; dev[id]=$2; model[id]=$4; ts[id]=$1; health[id]=$5
+      split("6 9 8 10 12", col, " ")
+      for (i=1;i<=5;i++) {
+        v=num($(col[i])); last[id,i]=v
+        if (v!="unavailable" && !((id,i) in first)) first[id,i]=v
+      }
+    }
+    END { for (id in seen) {
+      printf "%s\t%s\t%s\t%s\t%s", id, dev[id], model[id], ts[id], health[id]
+      for (i=1;i<=5;i++) printf "\t%s\t%s", last[id,i], ((id,i) in first ? first[id,i] : "unavailable")
+      printf "\n" } }' "$db" | sort)
+  if [[ -z $events ]]; then echo 'No new alert events.'; return 0; fi
+  if ((dry_run)); then printf 'Dry run, nothing sent or saved:\n%s' "$events"; return 0; fi
+  umask 077
+  [[ -d $STATE_DIR ]] || { mkdir -p -- "$STATE_DIR"; chmod 700 -- "$STATE_DIR"; }
+  exec 8>"$STATE_DIR/alerts.lock"
+  flock -n 8 || { echo 'Another alerts run is active' >&2; return 0; }
+  notify "DISK ALERT - $HOST_LABEL" "Disk Watch alert events on $HOST_LABEL (from saved SMART snapshots, not a live scan):
+
+$events" || { echo 'Notification failed; alert state not updated, will retry' >&2; return 1; }
+  : > "$statefile.tmp"; chmod 600 "$statefile.tmp"
+  for key in "${!new_level[@]}"; do [[ -n ${new_level[$key]} ]] || continue; printf '%s\t%s\t%s\n' "$key" "${new_level[$key]}" "${new_time[$key]}" >> "$statefile.tmp"; done
+  mv -f "$statefile.tmp" "$statefile"
+  printf '%s' "$events"
 }
 
 require_journal() {
@@ -165,6 +287,9 @@ Inspect: journalctl -k"
     printf '%s\n' "$cursor" > "$CURSOR_FILE.tmp"
     chmod 600 "$CURSOR_FILE.tmp"
     mv -f "$CURSOR_FILE.tmp" "$CURSOR_FILE"
+    ;;
+  alerts)
+    alerts_run
     ;;
   *) echo "Unsupported command: $command_name" >&2; exit 2;;
 esac

@@ -11,3 +11,14 @@ TRANSPORT=telegram
 # STATE_DIR='/home/user/.local/state/disk-watch'
 # For no-install usage, see docs/portable.md. The config is sourced as Bash:
 # only load a trusted file and restrict permissions (chmod 600).
+
+# Optional SMART threshold alerts: `disk-watch.sh alerts` (see docs/alerts.md).
+# Integer or "off". Defaults shown. Growth rules compare with the oldest saved sample.
+# ALERT_TEMP_WARN=55; ALERT_TEMP_CRIT=65
+# ALERT_PENDING_WARN=1; ALERT_PENDING_CRIT=20
+# ALERT_REALLOCATED_GROWTH_WARN=1; ALERT_REALLOCATED_GROWTH_CRIT=20
+# ALERT_MEDIA_ERRORS_GROWTH_WARN=1; ALERT_MEDIA_ERRORS_GROWTH_CRIT=10
+# ALERT_WEAR_WARN=80; ALERT_WEAR_CRIT=95
+# ALERT_COOLDOWN_HOURS=24            # repeat warnings
+# ALERT_CRITICAL_REPEAT_HOURS=6      # critical events are never silenced indefinitely
+# ALERT_DEVICE_THRESHOLDS["DISK-SERIAL:TEMP_WARN"]=50   # per saved disk ID

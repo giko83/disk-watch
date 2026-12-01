@@ -81,6 +81,7 @@ sudo /usr/local/sbin/disk-watch.sh status
 sudo /usr/local/sbin/disk-watch.sh disks
 sudo /usr/local/sbin/disk-watch.sh health --device /dev/nvme0 --refresh --wake-ok
 sudo /usr/local/sbin/disk-watch.sh history --device SERIAL --format tsv
+sudo /usr/local/sbin/disk-watch.sh alerts --dry-run   # threshold/trend alerts on saved snapshots, see docs/alerts.md
 sudo /usr/local/sbin/disk-watch.sh report --format csv      # also: jsonl; prometheus for disks/health
 ```
 
@@ -183,6 +184,7 @@ bash tests/test-portable-package.sh
 bash tests/test-install-preflight.sh
 bash tests/test-update.sh
 bash tests/test-health.sh
+bash tests/test-alerts.sh
 bash tests/test-backup.sh
 bash tests/test-verify-snapshot.sh
 ```
