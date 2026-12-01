@@ -8,6 +8,8 @@ Source of truth for planned work: [GitHub Issues](https://github.com/giko83/disk
 
 Last curated: 2026-11-03.
 
+**#29 disconnect/reset events:** implemented in `scan` (docs/events.md); attribution to a disk is best-effort and low-confidence.
+
 **#26 alerts:** `alerts [--dry-run]` implemented over saved snapshots (docs/alerts.md); alerts depend on snapshots being collected explicitly, since no scheduled SMART polling exists.
 
 **#30 CSV/JSONL/Prometheus export:** read-only `--format csv|jsonl|prometheus` implemented over saved SMART snapshots (see docs/health.md). Alert/event history export awaits persisted events.

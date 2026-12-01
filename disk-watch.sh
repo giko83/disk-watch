@@ -230,6 +230,85 @@ $events" || { echo 'Notification failed; alert state not updated, will retry' >&
   printf '%s' "$events"
 }
 
+# ---- Disconnect / reconnect / reset classification (#29) -----------------
+# Pure text classification of already-read kernel lines; no device probing.
+# Nodes are controller-level (ata3, usb 2-1, nvme0). A disk ID is attached only
+# when recorded evidence exists, and only with confidence "low" because /dev
+# names are not stable; anything else is reported as "unknown".
+topology_scan() { # $1 journal text; prints: node<TAB>ndisc<TAB>nreset<TAB>nrecon<TAB>last<TAB>sdname
+  awk '
+    { m=$0; sub(/^.* kernel: /, "", m) }
+    m ~ /^scsi host[0-9]+: usb-storage / { h=m; sub(/^scsi host/, "", h); sub(/:.*/, "", h); p=m; sub(/^scsi host[0-9]+: usb-storage /, "", p); sub(/:.*/, "", p); hostusb[h]=p; next }
+    m ~ /^sd [0-9]+:[0-9]+:[0-9]+:[0-9]+: \[sd[a-z]+\] / { h=m; sub(/^sd /, "", h); sub(/:.*/, "", h); d=m; sub(/^[^\[]*\[/, "", d); sub(/\].*/, "", d); sdhost[d]=h; next }
+    m ~ /^usb [0-9]+(-[0-9.]+)+: USB disconnect/ { n=m; sub(/^usb /, "", n); sub(/:.*/, "", n); n="usb:" n; disc[n]++; last[n]="disc"; seen[n]=1; next }
+    m ~ /^usb [0-9]+(-[0-9.]+)+: reset .*USB device number/ { n=m; sub(/^usb /, "", n); sub(/:.*/, "", n); n="usb:" n; rst[n]++; seen[n]=1; next }
+    m ~ /^usb [0-9]+(-[0-9.]+)+: new .*USB device number/ { n=m; sub(/^usb /, "", n); sub(/:.*/, "", n); n="usb:" n; rec[n]++; last[n]="recon"; seen[n]=1; next }
+    m ~ /^ata[0-9]+(\.[0-9]+)?: SATA link down/ { n=m; sub(/^ata/, "", n); sub(/[.:].*/, "", n); n="ata:" n; disc[n]++; last[n]="disc"; seen[n]=1; next }
+    m ~ /^ata[0-9]+(\.[0-9]+)?: (hard resetting link|soft resetting link|COMRESET failed)/ { n=m; sub(/^ata/, "", n); sub(/[.:].*/, "", n); n="ata:" n; rst[n]++; seen[n]=1; next }
+    m ~ /^ata[0-9]+(\.[0-9]+)?: SATA link up/ { n=m; sub(/^ata/, "", n); sub(/[.:].*/, "", n); n="ata:" n; rec[n]++; last[n]="recon"; seen[n]=1; next }
+    m ~ /^nvme nvme[0-9]+: (controller is down|Removing after probe failure|device disconnected)/ { n=m; sub(/^nvme /, "", n); sub(/:.*/, "", n); n="nvme:" n; disc[n]++; last[n]="disc"; seen[n]=1; next }
+    m ~ /^nvme nvme[0-9]+: (resetting controller|controller reset|I\/O [0-9]+ .*timeout)/ { n=m; sub(/^nvme /, "", n); sub(/:.*/, "", n); n="nvme:" n; rst[n]++; seen[n]=1; next }
+    m ~ /^nvme nvme[0-9]+: pci function / { n=m; sub(/^nvme /, "", n); sub(/:.*/, "", n); n="nvme:" n; rec[n]++; last[n]="recon"; seen[n]=1; next }
+    END {
+      for (d in sdhost) for (n in seen) if (n ~ /^usb:/ && hostusb[sdhost[d]]==substr(n,5)) { if (n in sd) sd[n]="ambiguous"; else sd[n]=d }
+      for (n in seen) printf "%s\t%d\t%d\t%d\t%s\t%s\n", n, disc[n], rst[n], rec[n], (n in last ? last[n] : "none"), (n in sd ? sd[n] : (n ~ /^nvme:/ ? substr(n,6) : "none"))
+    }' <<<"$1" | sort
+}
+# Resolve a /dev name to a saved snapshot ID only when exactly one ID ever used it.
+topology_disk_label() { # $1 sd/nvme name or none
+  local db="$STATE_DIR/health/snapshots.tsv" ids
+  if [[ $1 == none || $1 == ambiguous || ! -s $db ]]; then echo 'unknown'; return; fi
+  ids=$(awk -F '\t' -v dev="/dev/$1" 'NR>1 && NF>=13 && $2==dev {print $3}' "$db" | sort -u)
+  case $(printf '%s' "$ids" | grep -c .) in
+    1) echo "$ids (confidence: low, /dev/$1 matched saved snapshot; device names can change)";;
+    0) echo "unknown (/dev/$1 has no saved snapshot)";;
+    *) echo "unknown (/dev/$1 matches several saved IDs)";;
+  esac
+}
+# Sets topo_events (notifiable text) and topo_state (new state file content).
+topology_events() {
+  local statefile="$STATE_DIR/topology.state" now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  local cd_min=${TOPOLOGY_RESET_COOLDOWN_MINUTES:-30}
+  [[ $cd_min =~ ^[0-9]{1,5}$ ]] || cd_min=30
+  declare -A st=() rt=()
+  local node state t
+  if [[ -f $statefile && ! -L $statefile ]]; then
+    while IFS=$'\t' read -r node state t; do
+      [[ $state == down || $state == up ]] && [[ $t =~ ^[0-9]+$ ]] || continue
+      st[$node]=$state; rt[$node]=$t
+    done < "$statefile"
+  fi
+  topo_events=''
+  local nd nr nc last sd label n reported
+  while IFS=$'\t' read -r node nd nr nc last sd; do
+    [[ -n $node ]] || continue
+    label=$(topology_disk_label "$sd"); reported=0
+    if ((nd > 0)); then
+      if [[ ${st[$node]-up} == down && $last == disc ]]; then :   # already known down
+      else
+        topo_events+="[DISCONNECT] $node x$nd - disk: $label"$'\n'; reported=1
+      fi
+      if [[ $last == recon ]]; then
+        topo_events+="[RECONNECT] $node - disk: $label (after disconnect in the same scan)"$'\n'; st[$node]=up
+      else st[$node]=down; fi
+    elif ((nc > 0)) && [[ ${st[$node]-up} == down ]]; then
+      topo_events+="[RECONNECT] $node - disk: $label"$'\n'; st[$node]=up; reported=1
+    fi
+    if ((nr > 0)) && [[ ${st[$node]-up} != down ]]; then
+      if ((now - ${rt[$node]-0} >= cd_min * 60)); then
+        topo_events+="[RESET] $node x$nr - disk: $label"$'\n'; rt[$node]=$now
+      fi
+    fi
+    [[ -n ${st[$node]-} ]] || st[$node]=up
+    [[ -n ${rt[$node]-} ]] || rt[$node]=0
+  done < <(topology_scan "$data")
+  topo_state=''
+  for node in "${!st[@]}"; do
+    [[ ${st[$node]} == down || $((now - ${rt[$node]})) -lt $((cd_min * 60)) ]] || continue
+    topo_state+="$node"$'\t'"${st[$node]}"$'\t'"${rt[$node]}"$'\n'
+  done
+}
+
 require_journal() {
   command -v journalctl >/dev/null 2>&1 || {
     echo 'journalctl is missing; kernel monitoring needs an accessible systemd journal.' >&2
@@ -273,17 +352,32 @@ case "$command_name" in
     cursor=$(printf '%s\n' "$data" | sed -n 's/^-- cursor: //p' | tail -n 1)
     [[ -n "$cursor" ]] || exit 0
     matches=$(printf '%s\n' "$data" | grep -Ei "$PATTERN" || true)
+    topology_events
+    extra=''
+    [[ -z $topo_events ]] || extra="
+
+Disconnect/reset events (best-effort, from the kernel journal; disk shown only when recorded evidence exists):
+$topo_events"
     if [[ -n "$matches" ]]; then
       count=$(printf '%s\n' "$matches" | wc -l)
       sample=$(printf '%s\n' "$matches" | tail -n 8 | cut -c1-220)
       notify "DISK I/O ALERT - $HOST_LABEL ($count events)" "New kernel disk/storage errors on $HOST_LABEL:
 
-$sample
+$sample$extra
 
 Inspect: journalctl -k"
       # Logging is best-effort; an already-delivered alert must not be retried.
       logger -t disk-watch "Sent alert for $count kernel events" || true
+    elif [[ -n $topo_events ]]; then
+      notify "DISK EVENT - $HOST_LABEL" "Disk topology events on $HOST_LABEL:$extra
+
+Inspect: journalctl -k"
+      logger -t disk-watch "Sent disk topology event alert" || true
     fi
+    # State follows delivery; the cursor only advances after both succeed.
+    printf '%s' "$topo_state" > "$STATE_DIR/topology.state.tmp"
+    chmod 600 "$STATE_DIR/topology.state.tmp"
+    mv -f "$STATE_DIR/topology.state.tmp" "$STATE_DIR/topology.state"
     printf '%s\n' "$cursor" > "$CURSOR_FILE.tmp"
     chmod 600 "$CURSOR_FILE.tmp"
     mv -f "$CURSOR_FILE.tmp" "$CURSOR_FILE"
