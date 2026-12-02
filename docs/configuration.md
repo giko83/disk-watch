@@ -52,6 +52,7 @@ Used only by `disk-watch.sh alerts`; details in [alerts](alerts.md). Each value 
 | --- | --- | --- | --- | --- |
 | Config file | `--config FILE` | `DISK_WATCH_CONFIG` | | `/etc/disk-watch.conf` |
 | State directory | `--state-dir DIR` | `DISK_WATCH_STATE_DIR` | `STATE_DIR` | `/var/lib/disk-watch` |
+| Updater checkout | | `DISK_WATCH_REPO` | | `/opt/disk-watch` |
 
 The leftmost source that is set wins. The same rule applies to the report commands (`status`, `disks`, `health`, `history`, `report`); they ignore a config they cannot read, so they still work for unprivileged users.
 
@@ -65,7 +66,7 @@ All under the state directory, private (`700` directory, `600` files):
 | `topology.state` | `scan` | Controllers currently known as disconnected, and reset cooldowns. |
 | `alerts.state` | `alerts` | Active SMART alert conditions and when they were last notified. |
 | `health/snapshots.tsv` | `health --refresh --wake-ok` | SMART reading history (serials, models, counters). |
-| `backups/` | `install.sh` | Copies of previously installed scripts and units. |
+| `deploy.state` | `update.sh` | Installed and previous version, used by `--rollback`. |
 | `*.lock` | all | Prevent overlapping runs. |
 
 Do not delete `kernel.cursor` to "reset" Disk Watch: the next `init` starts from now and any error in between is never reported.

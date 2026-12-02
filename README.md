@@ -20,19 +20,23 @@ apt-get install -y git curl                      # curl only for Telegram
 git clone https://github.com/giko83/disk-watch.git /opt/disk-watch
 install -m 600 /opt/disk-watch/disk-watch.conf.example /etc/disk-watch.conf
 nano /etc/disk-watch.conf                        # set HOST_LABEL, TRANSPORT, Telegram token and chat
-bash /opt/disk-watch/install.sh
+bash /opt/disk-watch/update.sh                   # installs the newest release
 /usr/local/sbin/disk-watch.sh test               # you should receive a test message
 ```
 
-`install.sh` copies three scripts to `/usr/local/sbin/`, two units to `/etc/systemd/system/` and enables `disk-watch.timer`. It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
+The installer copies three scripts to `/usr/local/sbin/`, two units to `/etc/systemd/system/` and enables `disk-watch.timer`. It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
 
 ## Update
 
+Run on each server:
+
 ```sh
-sudo bash /opt/disk-watch/update.sh
+sudo bash /opt/disk-watch/update.sh --check     # what would change; installs nothing
+sudo bash /opt/disk-watch/update.sh             # install the newest release
+sudo bash /opt/disk-watch/update.sh --rollback  # back to the version installed before
 ```
 
-It refuses to run on a modified checkout, pulls with `git pull --ff-only`, checks the new files and reinstalls. Your config and state are kept. Details, verification and rollback: [docs/operations.md](docs/operations.md).
+Servers install only tagged releases (`--version v0.2.0` for a specific one), never work in progress on `main`. After installing, `update.sh` runs one test scan; if it fails, the previous version is reinstalled automatically. Your config and state are never touched. Details: [docs/operations.md](docs/operations.md).
 
 ## Configuration
 
@@ -109,6 +113,6 @@ sh -n disk-watch-smart.sh
 for t in tests/test-*.sh; do bash "$t"; done
 ```
 
-GitHub Actions runs the same checks on Ubuntu 22.04/24.04 and Debian 12/13. A merge to `main` does not deploy anything; servers change only when you run `update.sh`. Never commit `/etc/disk-watch.conf` or tokens.
+GitHub Actions runs the same checks on Ubuntu 22.04/24.04 and Debian 12/13. A merge to `main` does not deploy anything: servers install a release only when you run `update.sh` on them. To publish a release, tag `main` as `vX.Y.Z` and create a GitHub release. Never commit `/etc/disk-watch.conf` or tokens.
 
 MIT licensed.

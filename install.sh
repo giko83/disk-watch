@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run as root from a local Git checkout. Existing configs and journal cursor are preserved.
+# Normally called by update.sh; see docs/operations.md.
 set -euo pipefail
 
 usage() {
@@ -22,7 +23,7 @@ preflight() {
     echo "Preflight failed: unsafe scripts directory (symlink or non-directory)" >&2
     return 1
   }
-  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer scripts/backup-installed.sh scripts/check-config.sh scripts/verify-installed-snapshot.sh scripts/plan-installed-restore.sh scripts/rehearse-installed-restore.sh; do
+  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer scripts/check-config.sh; do
     [[ -s "$file" ]] || { echo "Preflight failed: missing or empty $file" >&2; return 1; }
     [[ -f "$file" && ! -L "$file" ]] || {
       echo "Preflight failed: unsafe source file (symlink or non-regular): $file" >&2
@@ -41,9 +42,8 @@ preflight() {
     }
   done
 
-  (bash -n disk-watch.sh && bash -n disk-watch-health.sh && bash -n install.sh && bash -n update.sh && bash -n scripts/backup-installed.sh && bash -n scripts/check-config.sh &&
-   bash -n scripts/verify-installed-snapshot.sh && bash -n scripts/plan-installed-restore.sh &&
-   bash -n scripts/rehearse-installed-restore.sh) || {
+  (bash -n disk-watch.sh && bash -n disk-watch-health.sh && bash -n install.sh && bash -n update.sh &&
+   bash -n scripts/check-config.sh) || {
     echo 'Preflight failed: invalid Bash syntax' >&2
     return 1
   }
@@ -54,7 +54,7 @@ preflight() {
 
   # Core runtime and deployment tools only. curl/sendmail/smartctl are optional
   # and depend on the selected notification and SMART integrations.
-  for cmd in bash sh install systemctl journalctl flock grep sed tail cut wc mv mkdir chmod hostname cp mktemp dirname date stat sha256sum awk sort find cat; do
+  for cmd in bash sh install systemctl journalctl flock grep sed tail cut wc mv mkdir chmod hostname cp mktemp dirname date stat awk sort; do
     command -v "$cmd" >/dev/null 2>&1 || {
       echo "Preflight failed: required command not found: $cmd" >&2
       return 1
@@ -107,30 +107,8 @@ test -s /etc/disk-watch.conf || { echo 'Create /etc/disk-watch.conf first; see R
 # before creating a backup or replacing installed files; do not print secrets.
 bash ./scripts/check-config.sh /etc/disk-watch.conf
 
-# Create a unique, root-private snapshot before replacing ANY installed files.
-# Never copy host configuration, credentials, SMART rules or the journal cursor.
-# Failed snapshots abort installation; a .complete marker is written last.
-BACKUP_ROOT=/var/lib/disk-watch/backups
-install -d -m 700 -- "$BACKUP_ROOT"
-backup_dir=$(mktemp -d "$BACKUP_ROOT/backup.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
-if ! bash ./scripts/backup-installed.sh "$backup_dir" \
-  /usr/local/sbin/disk-watch.sh \
-  /usr/local/sbin/disk-watch-health.sh \
-  /usr/local/sbin/disk-watch-smart.sh \
-  /etc/systemd/system/disk-watch.service \
-  /etc/systemd/system/disk-watch.timer; then
-  echo "Backup failed; no installed files replaced. Incomplete snapshot: $backup_dir" >&2
-  exit 1
-fi
-# A completed marker is not enough: independently verify the five-path
-# manifest, private ownership/mode and every saved checksum immediately before
-# replacing any installed file. If verification fails, leave host files alone.
-if ! bash ./scripts/verify-installed-snapshot.sh "$backup_dir"; then
-  echo "Snapshot verification failed; no installed files replaced. Inspect: $backup_dir" >&2
-  exit 1
-fi
-echo "Pre-install snapshot verified: $backup_dir"
-
+# Rollback is done by installing a previous Git commit (update.sh --rollback),
+# so no copy of the replaced files is kept here.
 install -m 750 disk-watch.sh disk-watch-health.sh disk-watch-smart.sh /usr/local/sbin/
 install -m 644 disk-watch.service disk-watch.timer /etc/systemd/system/
 systemctl daemon-reload

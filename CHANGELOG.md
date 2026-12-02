@@ -4,6 +4,14 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 
 ## Unreleased
 
+### Changed (#24)
+- `update.sh` installs tagged releases instead of the tip of `main`: `--latest` (default), `--version vX.Y.Z`, `--main` (explicit opt-in), `--check` (preview with commit list, installs nothing) and `--rollback` (reinstall the previous version recorded in `/var/lib/disk-watch/deploy.state`).
+- After installing, `update.sh` runs a test scan (`systemctl start disk-watch.service`); if preflight, install or the test scan fails, the previously installed commit is reinstalled automatically.
+- The updater runs from a fully parsed function, so checking out another version cannot alter the running update.
+
+### Removed
+- Pre-install snapshots and their helpers (`scripts/backup-installed.sh`, `verify-installed-snapshot.sh`, `plan-installed-restore.sh`, `rehearse-installed-restore.sh`) and their tests (about 1,000 lines). Every installed file comes from a Git commit, so rollback reinstalls that commit. `install.sh` no longer needs `sha256sum`, `find` or `cat`.
+
 ### Fixed
 - Report commands (`status`, `disks`, `health`, `history`, `report`) now accept leading `--config`/`--state-dir` and use the config's `STATE_DIR`, so they read the same state as `scan` and `alerts`. Precedence: `--state-dir` > `DISK_WATCH_STATE_DIR` > config `STATE_DIR` > `/var/lib/disk-watch`. An unreadable config is ignored for reports.
 - `alerts` takes its lock before reading alert state, so overlapping runs cannot send the same event twice.
