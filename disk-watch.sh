@@ -1,18 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read-only disk reports bypass the notification config and the journal.
-# The health helper only calls smartctl after explicit --refresh --wake-ok.
-case "${1:-}" in
+# Read-only disk reports bypass notifications and the journal. They accept the
+# same leading --config/--state-dir options as the monitor, so both read the
+# same state directory. The health helper only calls smartctl after explicit
+# --refresh --wake-ok.
+report_state_dir() { # $1 CLI state dir, $2 CLI config; prints the state dir or nothing
+  local config
+  if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
+  if [[ -n ${DISK_WATCH_STATE_DIR:-} ]]; then printf '%s' "$DISK_WATCH_STATE_DIR"; return; fi
+  config=${2:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
+  # Reports must keep working without a readable config (e.g. non-root users).
+  [[ -r $config ]] || return 0
+  # shellcheck source=/dev/null
+  (declare -A ALERT_DEVICE_THRESHOLDS=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
+}
+pre_config='' pre_state=''
+pre_args=("$@")
+while ((${#pre_args[@]} >= 2)) && [[ ${pre_args[0]} == --config || ${pre_args[0]} == --state-dir ]]; do
+  if [[ ${pre_args[0]} == --config ]]; then pre_config=${pre_args[1]}; else pre_state=${pre_args[1]}; fi
+  pre_args=("${pre_args[@]:2}")
+done
+case "${pre_args[0]:-}" in
   status|disks|health|history|report)
-    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "$@" ;;
+    report_state=$(report_state_dir "$pre_state" "$pre_config")
+    if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${pre_args[@]}" ;;
 esac
+unset pre_config pre_state pre_args
 
 # Parse portable CLI options before reading configuration or touching state.
 usage() {
   cat <<'USAGE'
 Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|alerts [--dry-run]]
-       disk-watch.sh status|disks|health|history|report [options] (see docs/health.md)
+       disk-watch.sh [--config FILE] [--state-dir DIR] status|disks|health|history|report [options]
+                (see docs/health.md)
 
   check     Scan new kernel messages once (alias of scan; suitable for cron).
   init      Seed the journal cursor without replaying older messages.
@@ -147,6 +169,14 @@ alerts_run() {
   [[ $warn_cd =~ ^[0-9]{1,5}$ && $crit_cd =~ ^[0-9]{1,5}$ ]] || { echo 'ALERT_COOLDOWN_HOURS and ALERT_CRITICAL_REPEAT_HOURS must be integers' >&2; return 1; }
   [[ $now =~ ^[0-9]+$ ]] || { echo 'Invalid DISK_WATCH_NOW_EPOCH' >&2; return 1; }
   if [[ ! -s $db ]]; then echo 'No saved SMART snapshots; no alerts evaluated.'; return 0; fi
+  # Hold the lock while reading and rewriting alert state, so overlapping runs
+  # cannot both see the old state and send the same event twice.
+  if ((!dry_run)); then
+    umask 077
+    [[ -d $STATE_DIR ]] || { mkdir -p -- "$STATE_DIR"; chmod 700 -- "$STATE_DIR"; }
+    exec 8>"$STATE_DIR/alerts.lock"
+    flock -n 8 || { echo 'Another alerts run is active' >&2; return 0; }
+  fi
   declare -A prev_level=() prev_time=() new_level=() new_time=()
   local key lvl t
   if [[ -f $statefile && ! -L $statefile ]]; then
@@ -160,7 +190,7 @@ alerts_run() {
   while IFS=$'\t' read -r -a f; do
     id=${f[0]} dev=${f[1]} model=${f[2]} ts=${f[3]} health=${f[4]}
     local -a rules=(TEMP:5:abs PENDING:7:abs REALLOCATED:9:growth MEDIA_ERRORS:11:growth WEAR:13:abs)
-    local spec name idx kind last first cur warn crit gw gc level k d
+    local spec name idx kind last first warn crit gw gc level d
     # Health FAILED is always critical; no threshold applies.
     local -a checks=("health:$([[ $health == failed ]] && echo crit || { [[ $health == passed ]] && echo ok || echo unknown; }):health FAILED")
     for spec in "${rules[@]}"; do
@@ -217,10 +247,6 @@ alerts_run() {
       printf "\n" } }' "$db" | sort)
   if [[ -z $events ]]; then echo 'No new alert events.'; return 0; fi
   if ((dry_run)); then printf 'Dry run, nothing sent or saved:\n%s' "$events"; return 0; fi
-  umask 077
-  [[ -d $STATE_DIR ]] || { mkdir -p -- "$STATE_DIR"; chmod 700 -- "$STATE_DIR"; }
-  exec 8>"$STATE_DIR/alerts.lock"
-  flock -n 8 || { echo 'Another alerts run is active' >&2; return 0; }
   notify "DISK ALERT - $HOST_LABEL" "Disk Watch alert events on $HOST_LABEL (from saved SMART snapshots, not a live scan):
 
 $events" || { echo 'Notification failed; alert state not updated, will retry' >&2; return 1; }
@@ -279,20 +305,20 @@ topology_events() {
     done < "$statefile"
   fi
   topo_events=''
-  local nd nr nc last sd label n reported
+  local nd nr nc last sd label
   while IFS=$'\t' read -r node nd nr nc last sd; do
     [[ -n $node ]] || continue
-    label=$(topology_disk_label "$sd"); reported=0
+    label=$(topology_disk_label "$sd")
     if ((nd > 0)); then
       if [[ ${st[$node]-up} == down && $last == disc ]]; then :   # already known down
       else
-        topo_events+="[DISCONNECT] $node x$nd - disk: $label"$'\n'; reported=1
+        topo_events+="[DISCONNECT] $node x$nd - disk: $label"$'\n'
       fi
       if [[ $last == recon ]]; then
         topo_events+="[RECONNECT] $node - disk: $label (after disconnect in the same scan)"$'\n'; st[$node]=up
       else st[$node]=down; fi
     elif ((nc > 0)) && [[ ${st[$node]-up} == down ]]; then
-      topo_events+="[RECONNECT] $node - disk: $label"$'\n'; st[$node]=up; reported=1
+      topo_events+="[RECONNECT] $node - disk: $label"$'\n'; st[$node]=up
     fi
     if ((nr > 0)) && [[ ${st[$node]-up} != down ]]; then
       if ((now - ${rt[$node]-0} >= cd_min * 60)); then

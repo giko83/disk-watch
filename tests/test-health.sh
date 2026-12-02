@@ -595,7 +595,7 @@ export_state="$TMP/export-state"; mkdir -p "$export_state/health"
 export_before=$(cksum < "$export_state/health/snapshots.tsv")
 probes_before=$(wc -l < "$TMP/calls")
 bash "$script" disks --state-dir "$export_state" --format csv > "$TMP/e.csv"
-head -n 1 "$TMP/e.csv" | grep -Fq 'timestamp_utc,device,id,model,health' || fail 'CSV header missing'
+head -n 1 "$TMP/e.csv" | grep -Fe 'timestamp_utc,device,id,model,health' >/dev/null || fail 'CSV header missing'
 grep -Fq '"SN""1","'"'"'=Evil, ""M""\x"' "$TMP/e.csv" || fail 'CSV quoting or formula neutralisation incorrect'
 grep -Fq ',unavailable,0,1.02,12,' "$TMP/e.csv" || fail 'CSV did not keep literal unavailable'
 bash "$script" disks --state-dir "$export_state" --format jsonl > "$TMP/e.jsonl"
@@ -604,7 +604,7 @@ grep -Fq '"id":"SN\"1","model":"=Evil, \"M\"\\x"' "$TMP/e.jsonl" || fail 'JSON e
 grep -Fq '"temperature_c":null' "$TMP/e.jsonl" || fail 'JSON unavailable not null'
 grep -Fq 'Ctl\u0001Model' "$TMP/e.jsonl" || fail 'JSON control character not escaped'
 grep -Fq '"pending":null,"media_errors":0' "$TMP/e.jsonl" || fail 'JSON missing value mistaken for zero'
-bash "$script" history --state-dir "$export_state" --device WWN-2 --format jsonl | grep -Fq '"id":"WWN-2"' || fail 'history JSONL filter'
+bash "$script" history --state-dir "$export_state" --device WWN-2 --format jsonl | grep -Fe '"id":"WWN-2"' >/dev/null || fail 'history JSONL filter'
 bash "$script" report --state-dir "$export_state" --since 2026-12-01 --format csv | awk 'END{exit NR!=2}' || fail 'report CSV since filter'
 bash "$script" health --state-dir "$export_state" --format prometheus > "$TMP/e.prom"
 grep -Fq 'disk_watch_smart_snapshot_timestamp_seconds{id="SN\"1",device="/dev/sda",model="=Evil, \"M\"\\x"} '1796029201 "$TMP/e.prom" || fail 'Prometheus timestamp or label escaping'

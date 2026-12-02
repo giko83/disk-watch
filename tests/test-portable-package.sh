@@ -124,7 +124,7 @@ tar -xzf "$ARCHIVE" -C "$TMP/unpacked"
 PKG="$TMP/unpacked/disk-watch-portable"
 [[ -x "$PKG/disk-watch-health.sh" ]] || fail "packaged health helper is not executable"
 [[ -x "$PKG/disk-watch.sh" ]] || fail 'packaged script is not executable'
-bash "$PKG/disk-watch.sh" --help | grep -Fq 'check' || fail 'packaged CLI help failed'
+bash "$PKG/disk-watch.sh" --help | grep -Fe 'check' >/dev/null || fail 'packaged CLI help failed'
 
 mkdir -p "$TMP/mock bin"
 cat > "$TMP/mock bin/journalctl" <<'MOCK'

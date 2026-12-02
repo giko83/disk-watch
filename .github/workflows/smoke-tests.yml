@@ -27,23 +27,17 @@ jobs:
           sha256sum --version | head -n 1
       - name: Check Bash syntax
         run: |
-          for script in disk-watch.sh disk-watch-health.sh install.sh update.sh scripts/build-portable.sh scripts/backup-installed.sh scripts/check-config.sh scripts/verify-installed-snapshot.sh scripts/plan-installed-restore.sh scripts/rehearse-installed-restore.sh tests/*.sh; do
+          for script in disk-watch.sh disk-watch-health.sh install.sh update.sh scripts/*.sh tests/*.sh; do
             bash -n "$script"
           done
           sh -n disk-watch-smart.sh
-      - name: Run isolated journal and notification tests
+      - name: Run all offline test suites
         run: |
-          bash tests/test-disk-watch.sh
-          bash tests/test-mail-transport.sh
-          bash tests/test-portable.sh
-          bash tests/test-portable-package.sh
-          bash tests/test-install-preflight.sh
-          bash tests/test-backup.sh
-          bash tests/test-verify-snapshot.sh
-          bash tests/test-update.sh
-          bash tests/test-health.sh
-          bash tests/test-alerts.sh
-          bash tests/test-events.sh
+          for test_script in tests/test-*.sh; do
+            echo "::group::$test_script"
+            bash "$test_script"
+            echo "::endgroup::"
+          done
 
   debian-offline:
     name: Offline smoke / Debian ${{ matrix.debian }}
@@ -70,7 +64,7 @@ jobs:
                 command -v "$tool" >/dev/null || { echo "Missing Debian tool: $tool" >&2; exit 1; }
               done
               bash --version | head -n 1
-              for script in disk-watch.sh disk-watch-health.sh install.sh update.sh scripts/build-portable.sh scripts/backup-installed.sh scripts/check-config.sh scripts/verify-installed-snapshot.sh scripts/plan-installed-restore.sh scripts/rehearse-installed-restore.sh tests/*.sh; do
+              for script in disk-watch.sh disk-watch-health.sh install.sh update.sh scripts/*.sh tests/*.sh; do
                 bash -n "$script"
               done
               sh -n disk-watch-smart.sh

@@ -509,11 +509,22 @@ if [[ $action == status ]]; then
     stats=$(awk -F '\t' 'NR>1 && NF>=13 {n++; a[$3]=1; last=$1} END {for(k in a) d++; printf "%d\t%d\t%s", n,d,(last==""?"unavailable":last)}' "$db")
   else stats=$'0\t0\tunavailable'; fi
   IFS=$'\t' read -r n d last <<<"$stats"
+  # alerts.state holds only the currently active SMART alert conditions and the
+  # epoch of their last notification; recovered conditions are removed.
+  active=0 last_alert=unavailable
+  if [[ -f "$state/alerts.state" && ! -L "$state/alerts.state" ]]; then
+    IFS=$'\t' read -r active last_epoch < <(awk -F '\t' '($2=="warn"||$2=="crit") && $3 ~ /^[0-9]+$/ {n++; if ($3>m) m=$3} END {printf "%d\t%s\n", n, m}' "$state/alerts.state")
+    if [[ $last_epoch =~ ^[0-9]+$ ]]; then last_alert=$(date -u -d "@$last_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unavailable); fi
+  fi
   if [[ $format == tsv ]]; then
-    printf 'snapshots\t%s\ndisks\t%s\nlast_snapshot\t%s\nlast_alert\tunavailable\n' "$n" "$d" "$last"
+    printf 'snapshots\t%s\ndisks\t%s\nlast_snapshot\t%s\nlast_alert\t%s\nactive_alerts\t%s\n' "$n" "$d" "$last" "$last_alert" "$active"
   else
     printf 'Snapshots: %s\nDisks with snapshots: %s\nLast snapshot: %s\n' "$n" "$d" "$last"
-    echo 'Last alert: unavailable (event history not yet persisted)'
+    if ((active)); then
+      printf 'Active SMART alert conditions: %s (last notified %s)\n' "$active" "$last_alert"
+    else
+      echo 'Last alert: unavailable (no active SMART alert conditions)'
+    fi
     [[ $n != 0 ]] || echo 'SMART history: unavailable (no saved snapshots)'
   fi
   exit 0

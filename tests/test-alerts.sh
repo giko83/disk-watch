@@ -32,12 +32,12 @@ mails() { ls "$TMP"/mail.* 2>/dev/null | wc -l; }
 
 # No history: nothing evaluated, no state created.
 rm -rf "$TMP/empty"
-DISK_WATCH_NOW_EPOCH=1000 bash "$SCRIPT" --config "$TMP/conf" --state-dir "$TMP/empty" alerts | grep -q 'No saved SMART snapshots' || fail 'empty history message'
+DISK_WATCH_NOW_EPOCH=1000 bash "$SCRIPT" --config "$TMP/conf" --state-dir "$TMP/empty" alerts | grep -e 'No saved SMART snapshots' >/dev/null || fail 'empty history message'
 [[ ! -e $TMP/empty ]] || fail 'empty run created state'
 
 # Healthy disk and unknown values: no alerts, no false positives.
 { echo "$H"; row 2026-11-01T00:00:00Z A passed 35 0 0 0 10; row 2026-11-01T00:00:00Z U unavailable unavailable unavailable unavailable unavailable unavailable; } > "$db"
-run 1000 | grep -q 'No new alert events' || fail 'healthy/unknown disks alerted'
+run 1000 | grep -e 'No new alert events' >/dev/null || fail 'healthy/unknown disks alerted'
 [[ $(mails) -eq 0 ]] || fail 'mail sent for healthy disks'
 
 # New warning (temperature) and critical (pending growth baseline) events.
@@ -51,34 +51,34 @@ grep -Fq 'not a live scan' "$TMP"/mail.1 || fail 'mail lacks snapshot disclaimer
 [[ $(stat -c %a "$TMP/state/alerts.state") == 600 ]] || fail 'state mode'
 
 # Deduplicated within cooldown (warn 24h), no mail.
-run 3000 | grep -q 'No new alert events' || fail 'warning repeated within cooldown'
+run 3000 | grep -e 'No new alert events' >/dev/null || fail 'warning repeated within cooldown'
 [[ $(mails) -eq 1 ]] || fail 'duplicate mail inside cooldown'
 # Critical is not silenced forever: repeats after 6h while warn stays quiet.
 run $((2000 + 6*3600)) > "$TMP/out"
 grep -Fq '[REPEAT] CRIT' "$TMP/out" && ! grep -Fq '[REPEAT] WARN' "$TMP/out" || { cat "$TMP/out"; fail 'critical repeat after 6h only'; }
 # Warn repeats after 24h.
-run $((2000 + 6*3600 + 24*3600)) | grep -Fq '[REPEAT] WARN' || fail 'warning repeat after cooldown'
+run $((2000 + 6*3600 + 24*3600)) | grep -Fe '[REPEAT] WARN' >/dev/null || fail 'warning repeat after cooldown'
 
 # Dry run neither sends nor saves.
 cp "$TMP/state/alerts.state" "$TMP/state.before"; before=$(mails)
-run $((2000 + 100*3600)) --dry-run | grep -q 'Dry run' || fail 'dry run output'
+run $((2000 + 100*3600)) --dry-run | grep -e 'Dry run' >/dev/null || fail 'dry run output'
 cmp -s "$TMP/state/alerts.state" "$TMP/state.before" && [[ $(mails) -eq $before ]] || fail 'dry run changed state or sent mail'
 
 # Escalation and recovery.
 { echo "$H"; row 2026-11-01T00:00:00Z A passed 35 2 0 0 10; row 2026-11-03T00:00:00Z A passed 70 2 25 0 10; } > "$db"
-run 900000 | grep -Fq '[ESCALATED] CRIT /dev/A (A, Model X): TEMP=70' || fail 'escalation'
+run 900000 | grep -Fe '[ESCALATED] CRIT /dev/A (A, Model X): TEMP=70' >/dev/null || fail 'escalation'
 { echo "$H"; row 2026-11-01T00:00:00Z A passed 35 2 0 0 10; row 2026-11-04T00:00:00Z A passed 36 2 0 0 10; } > "$db"
 run 900100 > "$TMP/out"
 grep -Fq '[RECOVERED] OK /dev/A (A, Model X): TEMP=36' "$TMP/out" || { cat "$TMP/out"; fail 'temperature recovery'; }
 grep -Fq '[RECOVERED] OK /dev/A (A, Model X): PENDING=0' "$TMP/out" || fail 'pending recovery'
-run 900200 | grep -q 'No new alert events' || fail 'recovery repeated'
+run 900200 | grep -e 'No new alert events' >/dev/null || fail 'recovery repeated'
 ! grep -q . "$TMP/state/alerts.state" || fail 'state not cleared after recovery'
 
 # Health failed is critical; unknown later value keeps existing alert state.
 { echo "$H"; row 2026-11-05T00:00:00Z B failed 30 0 0 0 10; } > "$db"
-run 1000000 | grep -Fq '[NEW] CRIT /dev/B (B, Model X): health FAILED' || fail 'failed health'
+run 1000000 | grep -Fe '[NEW] CRIT /dev/B (B, Model X): health FAILED' >/dev/null || fail 'failed health'
 { echo "$H"; row 2026-11-06T00:00:00Z B unavailable unavailable unavailable unavailable unavailable unavailable; } > "$db"
-run 1000100 | grep -q 'No new alert events' || fail 'unknown cleared or raised alert'
+run 1000100 | grep -e 'No new alert events' >/dev/null || fail 'unknown cleared or raised alert'
 grep -q 'B:health' "$TMP/state/alerts.state" || fail 'unknown data cleared alert state'
 
 # Configurable thresholds, per-device overrides and "off".
@@ -102,7 +102,18 @@ sed -i '$d' "$TMP/conf"
 rm -f "$TMP/state/alerts.state"; before=$(mails)
 ! MOCK_SEND_FAIL=1 run 3000000 >/dev/null 2>&1 || fail 'failed notification reported success'
 [[ ! -e $TMP/state/alerts.state ]] || fail 'state saved after failed notification'
-run 3000001 | grep -Fq '[NEW]' || fail 'event not retried'
+run 3000001 | grep -Fe '[NEW]' >/dev/null || fail 'event not retried'
+
+# A concurrent run holding the lock: no mail and no state change.
+rm -f "$TMP/state/alerts.state"; before=$(mails)
+exec 7>"$TMP/state/alerts.lock"; flock -n 7 || fail 'test could not take alerts lock'
+run 4000000 >/dev/null 2>"$TMP/err" || fail 'locked run failed'
+exec 7>&-
+grep -q 'Another alerts run is active' "$TMP/err" || fail 'lock contention not reported'
+[[ $(mails) -eq $before && ! -e $TMP/state/alerts.state ]] || fail 'locked run sent mail or wrote state'
+# Dry run never takes the lock or creates it.
+rm -f "$TMP/state/alerts.lock"; run 4000001 --dry-run >/dev/null
+[[ ! -e $TMP/state/alerts.lock ]] || fail 'dry run created lock'
 
 # Never probes hardware; --dry-run only valid for alerts.
 [[ ! -e $TMP/forbidden ]] || fail 'alerts invoked smartctl/journalctl'
