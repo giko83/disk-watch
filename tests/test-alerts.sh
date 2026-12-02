@@ -104,6 +104,17 @@ rm -f "$TMP/state/alerts.state"; before=$(mails)
 [[ ! -e $TMP/state/alerts.state ]] || fail 'state saved after failed notification'
 run 3000001 | grep -Fq '[NEW]' || fail 'event not retried'
 
+# A concurrent run holding the lock: no mail and no state change.
+rm -f "$TMP/state/alerts.state"; before=$(mails)
+exec 7>"$TMP/state/alerts.lock"; flock -n 7 || fail 'test could not take alerts lock'
+run 4000000 >/dev/null 2>"$TMP/err" || fail 'locked run failed'
+exec 7>&-
+grep -q 'Another alerts run is active' "$TMP/err" || fail 'lock contention not reported'
+[[ $(mails) -eq $before && ! -e $TMP/state/alerts.state ]] || fail 'locked run sent mail or wrote state'
+# Dry run never takes the lock or creates it.
+rm -f "$TMP/state/alerts.lock"; run 4000001 --dry-run >/dev/null
+[[ ! -e $TMP/state/alerts.lock ]] || fail 'dry run created lock'
+
 # Never probes hardware; --dry-run only valid for alerts.
 [[ ! -e $TMP/forbidden ]] || fail 'alerts invoked smartctl/journalctl'
 ! bash "$SCRIPT" --config "$TMP/conf" --dry-run scan >/dev/null 2>&1 || fail '--dry-run accepted outside alerts'
