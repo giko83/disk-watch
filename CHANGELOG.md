@@ -10,6 +10,12 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 - `status` reports active SMART alert conditions instead of a stale "not yet persisted" message; TSV adds an `active_alerts` row.
 - CI runs every `tests/test-*.sh` suite automatically instead of a hand-maintained list.
 
+### Documentation
+- Rewrite README as a short overview with quick start, update, commands and limits; move details to the guides.
+- New `docs/configuration.md` listing every option, override precedence and state file.
+- Rewrite `docs/operations.md` (install, update, Git rollback, smartd, troubleshooting) and `docs/health.md`; trim `docs/portable.md`; replace `docs/ROADMAP.md` with the issue order.
+- Include `alerts.md`, `events.md` and `configuration.md` in the portable archive.
+
 ### Added
 - Classify kernel-journal disk disconnect, reconnect and reset events for SATA (`ataN`), USB (`usb X-Y`) and NVMe (`nvmeN`) in `scan`/`check` (#29), with per-node deduplication (a down node is not re-announced, resets have a 30-minute cooldown, boot-time link-up is ignored) and a new `topology.state` file. A disk ID is shown only with recorded evidence (unique saved snapshot path, optionally linked through USB host evidence in the same scan) and always with low confidence; otherwise `unknown`. Raw I/O alerts are unchanged and the journal cursor still advances only after delivery. Offline mocked fixtures only; no hardware validation.
 - Add `disk-watch.sh alerts [--dry-run]` (#26): threshold, growth-against-baseline, cooldown and recovery alerts over saved SMART snapshots (temperature, pending/reallocated sectors, media errors, wear, failed health) with prudent defaults, per-device overrides and one aggregated message per run. New/escalated/repeated/recovered events are distinguishable; critical events repeat every 6 h by default; unknown values never alert or clear. Existing raw kernel alerts are unchanged. Offline mocked tests only; it does not poll SMART and is not scheduled automatically.
