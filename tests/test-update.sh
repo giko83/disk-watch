@@ -8,6 +8,9 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Minimal Debian CI containers have no Git and no network to install it; the
+# Ubuntu jobs always run this suite.
+command -v git >/dev/null || { echo "SKIP: git not installed; updater tests not run"; exit 0; }
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.email test@example.invalid
 git config --global user.name test
