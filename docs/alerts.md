@@ -1,11 +1,11 @@
-# Threshold and trend alerts (#26)
+# SMART threshold alerts
 
 ```sh
 disk-watch.sh alerts --dry-run   # show decisions; sends nothing, saves nothing
 disk-watch.sh alerts             # notify via the configured transport
 ```
 
-`alerts` evaluates the **saved** SMART snapshots (`<state>/health/snapshots.tsv`). It never calls `smartctl`, never wakes a disk and does not read the journal. Snapshots exist only after an explicit `health --refresh --wake-ok`, so the alerts describe the last saved data (each message states the snapshot time and that it is not a live scan). No daemon or timer is added; run it from your own scheduler if desired. Existing raw kernel alerts (`scan`/`check`) are unchanged.
+`alerts` evaluates the **saved** SMART snapshots (`<state>/health/snapshots.tsv`). It never calls `smartctl`, never wakes a disk and does not read the journal. Snapshots exist only after an explicit `health --refresh --wake-ok`, so the alerts describe the last saved data (each message states the snapshot time and that it is not a live scan). No daemon or timer is added: run it from your own scheduler, after the readings you schedule yourself. Existing raw kernel alerts (`scan`/`check`) are unchanged.
 
 ## Rules and defaults
 
@@ -18,7 +18,7 @@ disk-watch.sh alerts             # notify via the configured transport
 | wear percent (`WEAR`) | value >= 80 | >= 95 |
 | firmware health | - | `failed` |
 
-Growth is the latest value minus the **oldest saved numeric value** for that disk ID (retention can move this baseline). Set variables `ALERT_<METRIC>_WARN|CRIT` (absolute) or `ALERT_<METRIC>_GROWTH_WARN|GROWTH_CRIT` in the config to an integer or `off`; per-device overrides use `ALERT_DEVICE_THRESHOLDS["<saved id>:<RULE>"]=N`. Invalid values abort the run.
+Growth is the latest value minus the **oldest saved numeric value** for that disk ID. Consequences: once a disk gains one reallocated sector the warning stays active and repeats every `ALERT_COOLDOWN_HOURS`; and `--retain-per-disk` can delete the oldest reading, which moves the baseline and can make an alert "recover" although the disk did not improve. Set variables `ALERT_<METRIC>_WARN|CRIT` (absolute) or `ALERT_<METRIC>_GROWTH_WARN|GROWTH_CRIT` in the config to an integer or `off`; per-device overrides use `ALERT_DEVICE_THRESHOLDS["<saved id>:<RULE>"]=N`. Invalid values abort the run.
 
 ## Event types and deduplication
 

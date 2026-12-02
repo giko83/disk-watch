@@ -1,6 +1,6 @@
-# Disconnect, reconnect and reset events (#29)
+# Disconnect, reconnect and reset events
 
-`disk-watch.sh scan` (and `check`) now also classifies lines from the same kernel-journal read it already performs. No extra command, dependency or device probe is used.
+`disk-watch.sh scan` (and `check`) also classifies lines from the same kernel-journal read it already performs. No extra command, dependency or device probe is used.
 
 | Kind | Recognised kernel messages |
 | --- | --- |

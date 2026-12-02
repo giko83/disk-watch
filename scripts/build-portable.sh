@@ -28,6 +28,9 @@ FILES=(
   README.md
   LICENSE
   CHANGELOG.md
+  docs/alerts.md
+  docs/configuration.md
+  docs/events.md
   docs/portable.md
   docs/health.md
   docs/ROADMAP.md

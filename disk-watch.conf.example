@@ -1,4 +1,5 @@
 # Copy only once to /etc/disk-watch.conf; owner root, mode 600.
+# Every option is described in docs/configuration.md.
 HOST_LABEL=example-host
 # 'mail' for working local sendmail, e.g. Proxmox Notifications.
 # 'telegram' for direct Telegram API.
