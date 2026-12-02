@@ -21,6 +21,8 @@ With `TRANSPORT=mail` the message goes to `root` through whatever local mail set
 | --- | --- | --- |
 | `PATTERN` | see below | Extended regex (case-insensitive) matched against new kernel messages. A match sends a `DISK I/O ALERT`. |
 | `STATE_DIR` | `/var/lib/disk-watch` | Where the journal cursor, locks, alert state and SMART history live. |
+| `DAILY_REPORT` | `on` | `off` disables the daily summary sent by `disk-watch-daily.timer`. |
+| `MONITOR_FAILURE_REPEAT_HOURS` | `6` | While the monitor keeps failing, repeat the `DISK WATCH FAILING` message after this many hours. |
 | `TOPOLOGY_RESET_COOLDOWN_MINUTES` | `30` | Minimum minutes between two link-reset messages for the same controller. See [events](events.md). |
 
 Default `PATTERN`:
@@ -46,6 +48,8 @@ Used only by `disk-watch.sh alerts`; details in [alerts](alerts.md). Each value 
 | `ALERT_CRITICAL_REPEAT_HOURS` | `6`: repeat a persisting critical condition after this many hours |
 | `ALERT_DEVICE_THRESHOLDS["ID:RULE"]` | Per-disk override, for example `ALERT_DEVICE_THRESHOLDS["WD-ABC123:TEMP_WARN"]=50` |
 
+The daily summary time is a systemd setting: `sudo systemctl edit disk-watch-daily.timer` and set `[Timer]` / `OnCalendar=` (clear it first with an empty `OnCalendar=` line). The override survives updates.
+
 ## Command-line and environment overrides
 
 | Setting | Command line | Environment | Config | Default |
@@ -63,6 +67,8 @@ All under the state directory, private (`700` directory, `600` files):
 | File | Written by | Content |
 | --- | --- | --- |
 | `kernel.cursor` | `init`, `scan` | Position in the kernel journal. Advances only after a notification is accepted. |
+| `last-scan-ok` | `scan` | Time of the last successful scan, shown in the daily summary. |
+| `monitor.failed` | `failed`, `scan` | Present while the monitor is failing: first failure and last notice time. |
 | `topology.state` | `scan` | Controllers currently known as disconnected, and reset cooldowns. |
 | `alerts.state` | `alerts` | Active SMART alert conditions and when they were last notified. |
 | `health/snapshots.tsv` | `health --refresh --wake-ok` | SMART reading history (serials, models, counters). |

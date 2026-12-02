@@ -1,0 +1,6 @@
+[Unit]
+Description=Send the Disk Watch daily summary
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/disk-watch.sh daily

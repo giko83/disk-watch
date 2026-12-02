@@ -10,7 +10,9 @@ This is the runbook for hosts that use the installed version (systemd timer). Fo
 | `/usr/local/sbin/disk-watch-health.sh` | `disk-watch-health.sh` | 750 |
 | `/usr/local/sbin/disk-watch-smart.sh` | `disk-watch-smart.sh` | 750 |
 | `/etc/systemd/system/disk-watch.service` | `disk-watch.service` | 644 |
-| `/etc/systemd/system/disk-watch.timer` | `disk-watch.timer` | 644 |
+| `/etc/systemd/system/disk-watch.timer` | `disk-watch.timer` (every minute) | 644 |
+| `/etc/systemd/system/disk-watch-failure.service` | runs `disk-watch.sh failed` when the scan fails (`OnFailure=`) | 644 |
+| `/etc/systemd/system/disk-watch-daily.service`, `.timer` | daily summary at 08:00 | 644 |
 
 Never written by the installer or the updater: `/etc/disk-watch.conf`, `/etc/smartd.conf`, anything in `/var/lib/disk-watch/` except `deploy.state` (which version is installed).
 
@@ -31,7 +33,7 @@ On first install the monitor runs `init`, so it starts from the current end of t
 
 1. **Preflight** (also available alone with `--preflight`): required files present, regular and not symlinked or hard-linked; Bash syntax of every script; required commands (`systemctl`, `journalctl`, `flock`, GNU `stat`, `find`, `sha256sum`, ...); the unit files and the smartd adapter point to the installed paths.
 2. **Config check**: `/etc/disk-watch.conf` exists, is a regular file owned by root, mode `600` or `400`. A `640` config is refused; fix it with `sudo chmod 600 /etc/disk-watch.conf`.
-3. **Install** the five files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer`.
+3. **Install** the files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer disk-watch-daily.timer`.
 
 If step 1 or 2 fails, installed files are untouched.
 
@@ -96,7 +98,8 @@ smartd calls the adapter with no arguments; it runs `disk-watch.sh smart`, which
 
 | Symptom | Check |
 | --- | --- |
-| No messages at all | `systemctl status disk-watch.timer disk-watch.service --no-pager`; a failing service means `scan` exits with an error on every run. |
+| No daily summary from a host | Host down, network or Telegram/mail broken, or timer disabled: `systemctl list-timers 'disk-watch*'`. |
+| `DISK WATCH FAILING` received | The message contains the last log lines. Fix the cause; the next good scan sends `DISK WATCH RECOVERED`. |
 | `Cannot read kernel journal` | `sudo journalctl -k -n 5` works? Investigate the journal before touching the cursor. |
 | `Run init first` | `kernel.cursor` is missing; `sudo /usr/local/sbin/disk-watch.sh init` starts from now (older errors are skipped). |
 | Telegram not received | `sudo /usr/local/sbin/disk-watch.sh test`; check token format and chat id privately. |

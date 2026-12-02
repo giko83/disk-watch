@@ -32,7 +32,7 @@ unset pre_config pre_state pre_args
 # Parse portable CLI options before reading configuration or touching state.
 usage() {
   cat <<'USAGE'
-Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|alerts [--dry-run]]
+Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|daily|failed|alerts [--dry-run]]
        disk-watch.sh [--config FILE] [--state-dir DIR] status|disks|health|history|report [options]
                 (see docs/health.md)
 
@@ -41,6 +41,8 @@ Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|sma
   scan      Scan new kernel messages (also the default command).
   test      Send a notification test.
   smart     Forward a smartd notification.
+  daily     Send the daily "monitor is alive" summary (disk-watch-daily.timer).
+  failed    Report that the monitor itself failed (called by systemd OnFailure=).
   alerts    Evaluate saved SMART snapshots against thresholds and notify only on
             new, escalated, repeated (after cooldown) or recovered conditions.
             --dry-run prints the decisions without notifying or saving state.
@@ -88,7 +90,7 @@ done
 command_name=${command_name:-scan}
 [[ $dry_run == 0 || $command_name == alerts ]] || { echo '--dry-run is only valid with alerts' >&2; exit 2; }
 case "$command_name" in
-  init|scan|check|test|smart|alerts) ;;
+  init|scan|check|test|smart|daily|failed|alerts) ;;
   *) echo "Unknown command: $command_name" >&2; usage >&2; exit 2 ;;
 esac
 
@@ -104,7 +106,7 @@ STATE_DIR=${cli_state_dir:-${DISK_WATCH_STATE_DIR:-${STATE_DIR:-/var/lib/disk-wa
 PATTERN=${PATTERN:-'I/O error|medium error|uncorrectable|unrecovered|critical medium|Buffer I/O error|failed command|blk_update_request|nvme.*(error|timeout)|ata[0-9].*(error|exception|failed)'}
 # Notification-only commands must not require writable persistent state.
 # Journal commands keep the existing private cursor/lock behavior.
-if [[ $command_name == init || $command_name == scan || $command_name == check ]]; then
+if [[ $command_name == init || $command_name == scan || $command_name == check || $command_name == failed ]]; then
   # Do not chmod an existing caller-chosen directory (portable mode).
   umask 077
   if [[ ! -d "$STATE_DIR" ]]; then
@@ -335,6 +337,71 @@ topology_events() {
   done
 }
 
+# ---- Monitor self-health -------------------------------------------------
+# monitor.failed: "<first failure epoch> <last notification epoch>" while the
+# scan is failing; removed (with a recovery message) by the next good scan.
+fmt_epoch() { if [[ $1 =~ ^[0-9]+$ ]]; then date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; else echo unavailable; fi; }
+monitor_failed() {
+  local marker="$STATE_DIR/monitor.failed" now first="" last="" repeat logs
+  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  repeat=${MONITOR_FAILURE_REPEAT_HOURS:-6}
+  [[ $repeat =~ ^[0-9]{1,5}$ ]] || repeat=6
+  if [[ -f $marker && ! -L $marker ]]; then read -r first last < "$marker" || true; fi
+  [[ $first =~ ^[0-9]+$ ]] || first=$now
+  [[ $last =~ ^[0-9]+$ ]] || last=0
+  if ((last > 0 && now - last < repeat * 3600)); then
+    echo 'Monitor failure already notified; within repeat interval'
+    return 0
+  fi
+  logs=$(journalctl -u disk-watch.service -n 10 --no-pager -o cat 2>/dev/null | cut -c1-200 || true)
+  notify "DISK WATCH FAILING - $HOST_LABEL" "Disk Watch on $HOST_LABEL cannot check the kernel journal: disk errors are NOT being monitored.
+Failing since: $(fmt_epoch "$first")
+
+Last service messages:
+${logs:-unavailable}
+
+Inspect: systemctl status disk-watch.service; journalctl -u disk-watch.service -n 30" || return 1
+  printf '%s %s\n' "$first" "$now" > "$marker.tmp"
+  chmod 600 "$marker.tmp"
+  mv -f "$marker.tmp" "$marker"
+}
+# Called after a successful scan: record it and announce recovery once.
+monitor_scan_ok() {
+  local marker="$STATE_DIR/monitor.failed" now first last
+  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  printf '%s\n' "$now" > "$STATE_DIR/last-scan-ok.tmp" && mv -f "$STATE_DIR/last-scan-ok.tmp" "$STATE_DIR/last-scan-ok" || true
+  [[ -f $marker && ! -L $marker ]] || return 0
+  read -r first last < "$marker" || true
+  # Best-effort: a failed recovery message is retried by the next scan.
+  if notify "DISK WATCH RECOVERED - $HOST_LABEL" "Disk Watch on $HOST_LABEL is checking the kernel journal again (failing since $(fmt_epoch "${first:-}"))."; then
+    rm -f -- "$marker"
+  fi
+}
+daily_report() {
+  [[ ${DAILY_REPORT:-on} != off ]] || { echo 'Daily report disabled (DAILY_REPORT=off)'; return 0; }
+  local now last_ok status active=0 readings disks=0 last_reading=unavailable db
+  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  last_ok=unavailable status=OK
+  if [[ -s $STATE_DIR/last-scan-ok ]]; then last_ok=$(<"$STATE_DIR/last-scan-ok"); fi
+  if [[ -f $STATE_DIR/monitor.failed ]]; then status="FAILING since $(fmt_epoch "$(cut -d' ' -f1 "$STATE_DIR/monitor.failed")")"
+  elif [[ ! $last_ok =~ ^[0-9]+$ ]]; then status='NO SUCCESSFUL SCAN RECORDED'
+  elif ((now - last_ok > 900)); then status="STALE: no successful scan for $(( (now - last_ok) / 60 )) minutes"
+  fi
+  if [[ -f $STATE_DIR/alerts.state ]]; then active=$(awk -F '\t' '$2=="warn"||$2=="crit"' "$STATE_DIR/alerts.state" | wc -l); fi
+  db="$STATE_DIR/health/snapshots.tsv"
+  if [[ -s $db ]]; then
+    readings=$(awk -F '\t' 'NR>1 && NF>=13 {a[$3]=1; t=$1} END {n=0; for (k in a) n++; printf "%d %s", n, (t==""?"unavailable":t)}' "$db")
+    disks=${readings%% *} last_reading=${readings#* }
+  fi
+  notify "Disk Watch daily - $HOST_LABEL - $status" "Disk Watch daily report for $HOST_LABEL
+Monitor: $status
+Last successful kernel scan: $(fmt_epoch "$last_ok")
+Active SMART alert conditions: $active
+Disks with saved SMART readings: $disks (last reading: $last_reading)
+
+No message tomorrow means this host or its monitor is down."
+}
+
 require_journal() {
   command -v journalctl >/dev/null 2>&1 || {
     echo 'journalctl is missing; kernel monitoring needs an accessible systemd journal.' >&2
@@ -376,7 +443,7 @@ case "$command_name" in
       exit 1
     }
     cursor=$(printf '%s\n' "$data" | sed -n 's/^-- cursor: //p' | tail -n 1)
-    [[ -n "$cursor" ]] || exit 0
+    [[ -n "$cursor" ]] || { monitor_scan_ok; exit 0; }
     matches=$(printf '%s\n' "$data" | grep -Ei "$PATTERN" || true)
     topology_events
     extra=''
@@ -407,9 +474,16 @@ Inspect: journalctl -k"
     printf '%s\n' "$cursor" > "$CURSOR_FILE.tmp"
     chmod 600 "$CURSOR_FILE.tmp"
     mv -f "$CURSOR_FILE.tmp" "$CURSOR_FILE"
+    monitor_scan_ok
     ;;
   alerts)
     alerts_run
+    ;;
+  daily)
+    daily_report
+    ;;
+  failed)
+    monitor_failed
     ;;
   *) echo "Unsupported command: $command_name" >&2; exit 2;;
 esac

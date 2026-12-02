@@ -1,6 +1,8 @@
 [Unit]
 Description=Check kernel storage errors and send notifications
 After=systemd-journald.service
+# Tell someone when the monitor itself breaks (see disk-watch.sh failed).
+OnFailure=disk-watch-failure.service
 
 [Service]
 Type=oneshot

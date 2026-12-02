@@ -1,0 +1,6 @@
+[Unit]
+Description=Notify that the Disk Watch monitor failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/disk-watch.sh failed

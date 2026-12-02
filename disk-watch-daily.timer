@@ -1,0 +1,11 @@
+[Unit]
+Description=Send the Disk Watch daily summary every morning
+
+[Timer]
+OnCalendar=*-*-* 08:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=disk-watch-daily.service
+
+[Install]
+WantedBy=timers.target

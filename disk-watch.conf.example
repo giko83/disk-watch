@@ -13,6 +13,11 @@ TRANSPORT=telegram
 # For no-install usage, see docs/portable.md. The config is sourced as Bash:
 # only load a trusted file and restrict permissions (chmod 600).
 
+# Daily "still alive" summary (disk-watch-daily.timer). on|off
+# DAILY_REPORT=on
+# While the monitor itself keeps failing, repeat the failure notice every N hours.
+# MONITOR_FAILURE_REPEAT_HOURS=6
+
 # Optional SMART threshold alerts: `disk-watch.sh alerts` (see docs/alerts.md).
 # Integer or "off". Defaults shown. Growth rules compare with the oldest saved sample.
 # ALERT_TEMP_WARN=55; ALERT_TEMP_CRIT=65
