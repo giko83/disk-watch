@@ -23,7 +23,7 @@ preflight() {
     echo "Preflight failed: unsafe scripts directory (symlink or non-directory)" >&2
     return 1
   }
-  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer scripts/check-config.sh; do
+  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer disk-watch-failure.service disk-watch-daily.service disk-watch-daily.timer scripts/check-config.sh; do
     [[ -s "$file" ]] || { echo "Preflight failed: missing or empty $file" >&2; return 1; }
     [[ -f "$file" && ! -L "$file" ]] || {
       echo "Preflight failed: unsafe source file (symlink or non-regular): $file" >&2
@@ -68,6 +68,16 @@ preflight() {
     echo 'Preflight failed: disk-watch.service ExecStart does not match the installed monitor' >&2
     return 1
   }
+  grep -Fxq 'OnFailure=disk-watch-failure.service' disk-watch.service || {
+    echo 'Preflight failed: disk-watch.service does not report its own failures' >&2
+    return 1
+  }
+  grep -Fxq 'ExecStart=/usr/local/sbin/disk-watch.sh failed' disk-watch-failure.service &&
+    grep -Fxq 'ExecStart=/usr/local/sbin/disk-watch.sh daily' disk-watch-daily.service &&
+    grep -Fxq 'Unit=disk-watch-daily.service' disk-watch-daily.timer || {
+    echo 'Preflight failed: failure/daily units do not match the installed monitor' >&2
+    return 1
+  }
   grep -Fxq 'Unit=disk-watch.service' disk-watch.timer || {
     echo 'Preflight failed: disk-watch.timer does not target disk-watch.service' >&2
     return 1
@@ -110,11 +120,12 @@ bash ./scripts/check-config.sh /etc/disk-watch.conf
 # Rollback is done by installing a previous Git commit (update.sh --rollback),
 # so no copy of the replaced files is kept here.
 install -m 750 disk-watch.sh disk-watch-health.sh disk-watch-smart.sh /usr/local/sbin/
-install -m 644 disk-watch.service disk-watch.timer /etc/systemd/system/
+install -m 644 disk-watch.service disk-watch.timer disk-watch-failure.service \
+  disk-watch-daily.service disk-watch-daily.timer /etc/systemd/system/
 systemctl daemon-reload
 if [[ ! -s /var/lib/disk-watch/kernel.cursor ]]; then
   /usr/local/sbin/disk-watch.sh init
 fi
-systemctl enable --now disk-watch.timer
-echo 'Installed. Check: systemctl list-timers disk-watch.timer'
+systemctl enable --now disk-watch.timer disk-watch-daily.timer
+echo 'Installed. Check: systemctl list-timers disk-watch.timer disk-watch-daily.timer'
 echo 'SMART integration remains configured separately in /etc/smartd.conf.'

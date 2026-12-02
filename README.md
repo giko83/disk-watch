@@ -7,7 +7,7 @@ Every minute a systemd timer reads the new kernel messages and sends you a Teleg
 - **storage errors**: I/O errors, medium errors, uncorrectable reads, NVMe and ATA errors;
 - **disconnects, reconnects and link resets** of SATA, USB and NVMe devices.
 
-It can also forward **smartd warnings**, keep a **history of SMART readings** you take on demand, and raise **threshold alerts** (temperature, pending and reallocated sectors, wear) from that history.
+It also **tells you when it breaks** (and when it recovers), sends a **daily "still alive" summary**, forwards **smartd warnings**, keep a **history of SMART readings** you take on demand, and raise **threshold alerts** (temperature, pending and reallocated sectors, wear) from that history.
 
 > Disk Watch is an early warning, not a backup. It is used in a homelab and tested with offline mocks; it is not validated on every disk, USB bridge or kernel.
 
@@ -24,7 +24,7 @@ bash /opt/disk-watch/update.sh                   # installs the newest release
 /usr/local/sbin/disk-watch.sh test               # you should receive a test message
 ```
 
-The installer copies three scripts to `/usr/local/sbin/`, two units to `/etc/systemd/system/` and enables `disk-watch.timer`. It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
+The installer copies three scripts to `/usr/local/sbin/`, five units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute) and `disk-watch-daily.timer` (summary at 08:00). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
 
 ## Update
 
@@ -59,6 +59,8 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh init` | Start monitoring from now, without replaying old messages | No |
 | `disk-watch.sh test` | Send a test notification | No |
 | `disk-watch.sh smart` | Forward a smartd warning (called by smartd) | No |
+| `disk-watch.sh daily` | Send the daily summary (run by `disk-watch-daily.timer`) | No |
+| `disk-watch.sh failed` | Report that the monitor failed (run by systemd) | No |
 | `disk-watch.sh status` | Cursor, snapshot and alert summary | No |
 | `disk-watch.sh disks` | Last saved SMART reading per disk | No |
 | `disk-watch.sh history --device ID` | All saved readings for one disk | No |
@@ -66,6 +68,12 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh alerts [--dry-run]` | Check saved readings against thresholds and notify | No |
 
 Installed path is `/usr/local/sbin/disk-watch.sh`; run it with `sudo`. `--help` lists every option.
+
+## Is it working?
+
+- **Monitor broken** (journal unreadable, script error): systemd runs `disk-watch.sh failed`, which sends `DISK WATCH FAILING` with the last log lines, repeated every 6 hours while it lasts. The next good scan sends `DISK WATCH RECOVERED`.
+- **Every morning** each host sends `Disk Watch daily - HOST - OK` with its last successful scan and active SMART alerts. **No summary from a host means that host or its notifications are down.** Turn it off with `DAILY_REPORT=off`.
+- By hand: `systemctl status disk-watch.service` and `journalctl -u disk-watch.service -n 30`.
 
 ## SMART
 
@@ -82,8 +90,7 @@ There are two independent ways to get SMART information:
 
 ## Known limitations
 
-- If the server dies or loses power, it cannot report its own failure.
-- If the kernel journal cannot be read (permissions, a damaged journal or cursor), `scan` fails on every run without sending a notification; check `systemctl status disk-watch.service` from time to time.
+- If the server is down or cannot send messages at all, it cannot report it: the only sign is a missing daily summary.
 - Journal rotation can drop messages between two runs; Disk Watch does not detect that gap.
 - A Telegram "accepted" response or a queued mail does not prove that someone read the message.
 - Disk names in disconnect events are best-effort and marked low confidence.
