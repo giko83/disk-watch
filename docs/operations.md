@@ -12,7 +12,7 @@ This is the runbook for hosts that use the installed version (systemd timer). Fo
 | `/etc/systemd/system/disk-watch.service` | `disk-watch.service` | 644 |
 | `/etc/systemd/system/disk-watch.timer` | `disk-watch.timer` | 644 |
 
-Never written by the installer or the updater: `/etc/disk-watch.conf`, `/etc/smartd.conf`, anything in `/var/lib/disk-watch/` except new backups.
+Never written by the installer or the updater: `/etc/disk-watch.conf`, `/etc/smartd.conf`, anything in `/var/lib/disk-watch/` except `deploy.state` (which version is installed).
 
 ## First installation
 
@@ -21,76 +21,66 @@ sudo apt-get install -y git curl
 sudo git clone https://github.com/giko83/disk-watch.git /opt/disk-watch
 sudo install -m 600 /opt/disk-watch/disk-watch.conf.example /etc/disk-watch.conf
 sudo nano /etc/disk-watch.conf
-bash /opt/disk-watch/install.sh --preflight      # read-only, no root needed
-sudo bash /opt/disk-watch/install.sh
+sudo bash /opt/disk-watch/update.sh             # installs the newest release
 sudo /usr/local/sbin/disk-watch.sh test
 ```
 
 On first install the monitor runs `init`, so it starts from the current end of the kernel journal and does not replay old errors.
 
-What `install.sh` does, in order:
+`update.sh` picks the version and calls `install.sh` from it. What `install.sh` does, in order (`bash install.sh --preflight` runs step 1 alone, without root):
 
 1. **Preflight** (also available alone with `--preflight`): required files present, regular and not symlinked or hard-linked; Bash syntax of every script; required commands (`systemctl`, `journalctl`, `flock`, GNU `stat`, `find`, `sha256sum`, ...); the unit files and the smartd adapter point to the installed paths.
 2. **Config check**: `/etc/disk-watch.conf` exists, is a regular file owned by root, mode `600` or `400`. A `640` config is refused; fix it with `sudo chmod 600 /etc/disk-watch.conf`.
-3. **Backup** of the currently installed five files into a new private directory under `/var/lib/disk-watch/backups/`, verified with SHA-256 before going on.
-4. **Install** the five files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer`.
+3. **Install** the five files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer`.
 
-If any step before 4 fails, installed files are untouched.
+If step 1 or 2 fails, installed files are untouched.
 
 ## Update
 
+Always run on the server itself:
+
+| Command | Effect |
+| --- | --- |
+| `sudo bash /opt/disk-watch/update.sh --check` | Shows installed and target version and the commits in between. Installs nothing. |
+| `sudo bash /opt/disk-watch/update.sh` | Installs the newest release tag (`vX.Y.Z`). Same as `--latest`. |
+| `sudo bash /opt/disk-watch/update.sh --version v0.2.0` | Installs exactly that release, also an older one. |
+| `sudo bash /opt/disk-watch/update.sh --rollback` | Reinstalls the version installed before the last update. Running it again goes forward again. |
+| `sudo bash /opt/disk-watch/update.sh --main` | Installs the tip of `main`, unreleased. Only for testing. |
+
+`--check` combines with `--version`, `--latest` and `--main`.
+
+What happens:
+
+1. The checkout must have no local changes, otherwise nothing is done.
+2. `git fetch` of tags and branches, with repository hooks and fsmonitor disabled (the updater runs as root).
+3. The chosen commit is checked out (detached) and `install.sh --preflight` and `install.sh` run **from that version**.
+4. A test scan runs: `systemctl start disk-watch.service`. It reads the journal and sends any pending alert, exactly like the timer.
+5. If step 3 or 4 fails, the previously installed commit is checked out and installed again, and the command exits with an error. If that also fails, the message says so explicitly: monitoring may be down.
+6. On success, `/var/lib/disk-watch/deploy.state` records the installed and the previous version; `--rollback` uses it.
+
+After an update, confirm the notification path:
+
 ```sh
-sudo bash /opt/disk-watch/update.sh
-```
-
-`update.sh`:
-
-1. refuses to continue if `/opt/disk-watch` has local changes (set `DISK_WATCH_REPO` to use another checkout);
-2. runs `git pull --ff-only` with repository hooks and fsmonitor disabled;
-3. checks again that the checkout is clean;
-4. runs the **new** `install.sh --preflight`, then the new `install.sh`.
-
-Things to know:
-
-- It installs whatever is on the checked-out branch, normally `main`. Every merge is deployed at the next update.
-- If preflight or install fails, the checkout has already moved forward. Installed files are untouched if preflight failed; the message prints the previous commit.
-- It is not transactional and does not roll back by itself.
-
-After each update, on each host:
-
-```sh
-systemctl list-timers disk-watch.timer
-sudo journalctl -u disk-watch.service -n 20 --no-pager
 sudo /usr/local/sbin/disk-watch.sh test
 ```
 
-Update one host at a time and confirm the test message arrives before moving on.
+The update is not atomic: between copying files and the test scan the old and new files can briefly coexist. The timer runs at most once a minute and holds a lock, so in practice a scan sees either version.
 
-## Roll back to the previous version
+## Publishing a release
 
-The installed files always come from a Git commit, so the simplest rollback is to install the previous commit. `update.sh` prints it on failure; otherwise look it up with `git -C /opt/disk-watch reflog -n 5`.
-
-```sh
-cd /opt/disk-watch
-sudo git checkout PREVIOUS_COMMIT
-sudo bash install.sh
-sudo /usr/local/sbin/disk-watch.sh test
-sudo git checkout main          # before the next update.sh: git pull fails on a detached checkout
-```
-
-Going back to `main` does not change installed files, but the next `update.sh` will install the newest `main` again: wait for a fix before updating that host. Do not delete or reset `kernel.cursor` to roll back code.
-
-### Restoring from an installer backup
-
-Each install also leaves a copy of the files it replaced in `/var/lib/disk-watch/backups/backup.<UTC time>.<random>/`, with `present.txt`, `absent.txt` and `SHA256SUMS`. These helpers work on such a directory; none of them changes the host:
+On your own machine, after merging to `main` and checking CI:
 
 ```sh
-SNAPSHOT=/var/lib/disk-watch/backups/backup.EXACT_NAME
-sudo bash /opt/disk-watch/scripts/verify-installed-snapshot.sh "$SNAPSHOT"   # integrity check
-sudo bash /opt/disk-watch/scripts/plan-installed-restore.sh "$SNAPSHOT"      # list what would be restored
+git checkout main && git pull
+git tag -a v0.2.0 -m "Disk Watch v0.2.0"
+git push origin v0.2.0
 ```
 
-To restore, copy each file listed as `RESTORE` back with `install`, keeping the mode from the table above, then `sudo systemctl daemon-reload && sudo systemctl restart disk-watch.timer`. Backups are never pruned automatically; remove old ones by hand once a version is confirmed stable.
+Then create the GitHub release from the tag; the workflow attaches the portable archive. Servers see the new version at their next `update.sh`.
+
+## Replacing an old installation
+
+Versions before the release-based updater have no `deploy.state`. Run the normal update on that host: the version currently checked out in `/opt/disk-watch` is treated as installed, so `--rollback` works from the second update onwards. If the old checkout has local changes, inspect them and discard with `sudo git -C /opt/disk-watch checkout -- .` before updating. Make sure `/etc/disk-watch.conf` exists (root, mode 600) first.
 
 ## smartd integration
 
@@ -112,4 +102,6 @@ smartd calls the adapter with no arguments; it runs `disk-watch.sh smart`, which
 | Telegram not received | `sudo /usr/local/sbin/disk-watch.sh test`; check token format and chat id privately. |
 | `Config check failed` during update | Fix owner and mode: `sudo chown root:root /etc/disk-watch.conf && sudo chmod 600 /etc/disk-watch.conf`. |
 | `Preflight failed: ... hardlinked` | A file in the checkout has another hard link; replace it with a fresh copy (`git checkout -- FILE`). |
+| `Update to ... failed; reinstalling ...` | The new version did not pass preflight or the test scan; the old one is back. Read the lines above it and `journalctl -u disk-watch.service -n 30`. |
+| `No release tag found` | The checkout has no `vX.Y.Z` tags yet; use `--main` or publish a release. |
 | SMART warnings | `sudo journalctl -u smartmontools -n 100 --no-pager` |

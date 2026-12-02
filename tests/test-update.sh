@@ -1,134 +1,129 @@
 #!/usr/bin/env bash
-# Offline updater control-flow tests. No root, real git pull, installation or network.
+# Offline updater tests with real local Git repositories: release selection,
+# preview, rollback, automatic restore after a failed install or test scan,
+# and refusal of dirty checkouts. No root, network, systemd or real install.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.email test@example.invalid
+git config --global user.name test
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
 
-mkdir -p "$TMP/mock-bin" "$TMP/repo/.git"
-RUNNER="$TMP/isolated-update.sh"
-# The real updater enforces root. Remove that one line only from a throwaway
-# test copy so CI can exercise the remaining control flow unprivileged.
-guard="[[ \${EUID} -eq 0 ]] || { echo 'Run with sudo' >&2; exit 1; }"
+# The real updater enforces root. Remove that one line from a throwaway copy.
+RUNNER="$TMP/update.sh"
+guard="  [[ \${EUID} -eq 0 ]] || { echo 'Run with sudo' >&2; exit 1; }"
 grep -Fxq "$guard" "$ROOT/update.sh" || fail 'root guard changed; review test isolation'
-awk -v guard="$guard" '$0 == guard {print "# Root check disabled in offline test copy only"; next} {print}' \
-  "$ROOT/update.sh" > "$RUNNER"
-[[ $(grep -Fc 'Root check disabled in offline test copy only' "$RUNNER") == 1 ]] ||
-  fail 'failed to isolate updater root guard'
+awk -v guard="$guard" '$0 == guard {print "  : # root check disabled in test copy"; next} {print}' "$ROOT/update.sh" > "$RUNNER"
+[[ $(grep -c 'root check disabled in test copy' "$RUNNER") == 1 ]] || fail 'failed to isolate root guard'
 
-cat > "$TMP/mock-bin/git" <<'MOCK'
+# Upstream repository: three versions; v1 and v2 are tagged, v3 is only on main.
+mkdir -p "$TMP/work" "$TMP/bin"
+cat > "$TMP/work/install.sh" <<'MOCK'
 #!/usr/bin/env bash
-printf 'git %s\n' "$*" >> "$MOCK_LOG"
-case "$*" in
-  '-c core.fsmonitor=false status --porcelain')
-    # The first status runs before pull; the second verifies the pulled tree.
-    # Exact command matching ensures fsmonitor stays disabled in both checks.
-    if grep -Fxq 'git -c core.hooksPath=/dev/null -c core.fsmonitor=false pull --ff-only' "$MOCK_LOG"; then
-      [[ ${MOCK_STATUS_FAIL:-} != after ]] || { echo 'mock post-pull status failure' >&2; exit 55; }
-      if [[ ${MOCK_DIRTY_AFTER_PULL:-0} == 1 ]]; then echo ' M install.sh'; fi
-    else
-      [[ ${MOCK_STATUS_FAIL:-} != before ]] || { echo 'mock initial status failure' >&2; exit 55; }
-      if [[ ${MOCK_DIRTY:-0} == 1 ]]; then echo ' M update.sh'; fi
-    fi
-    ;;
-  'rev-parse HEAD') echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
-  '-c core.hooksPath=/dev/null -c core.fsmonitor=false pull --ff-only')
-    if [[ ${MOCK_PULL_FAIL:-0} == 1 ]]; then echo 'mock pull failed' >&2; exit 41; fi
-    ;;
-  'rev-parse --short HEAD') echo 'bbbbbbb' ;;
-  *) echo "unexpected git invocation: $*" >&2; exit 66 ;;
-esac
-MOCK
-cat > "$TMP/repo/install.sh" <<'MOCK'
-#!/usr/bin/env bash
+v=$(cat VERSION)
 case "${1:-}" in
-  --preflight)
-    echo 'install --preflight' >> "$MOCK_LOG"
-    [[ ${MOCK_PREFLIGHT_FAIL:-0} != 1 ]] || { echo 'mock preflight failed' >&2; exit 42; }
-    ;;
-  '')
-    echo 'install' >> "$MOCK_LOG"
-    [[ ${MOCK_INSTALL_FAIL:-0} != 1 ]] || { echo 'mock install failed' >&2; exit 43; }
-    ;;
-  *) echo "unexpected installer args: $*" >&2; exit 67 ;;
+  --preflight) echo "preflight $v" >> "$MOCK_LOG"; [[ ! -e $MOCK_DIR/fail-preflight-$v ]] ;;
+  '') echo "install $v" >> "$MOCK_LOG"; echo "$v" > "$MOCK_DIR/installed" ;;
+  *) exit 67 ;;
 esac
 MOCK
-chmod +x "$TMP/mock-bin/git"
-export PATH="$TMP/mock-bin:$PATH" MOCK_LOG="$TMP/operations.log"
-export DISK_WATCH_REPO="$TMP/repo"
+git -C "$TMP/work" init -q
+for v in 1 2 3; do
+  echo "$v" > "$TMP/work/VERSION"
+  git -C "$TMP/work" add -A
+  git -C "$TMP/work" commit -q -m "version $v"
+  [[ $v == 3 ]] || git -C "$TMP/work" tag "v0.$v.0"
+done
+git clone -q --bare "$TMP/work" "$TMP/origin.git"
+git clone -q "$TMP/origin.git" "$TMP/opt"
+git -C "$TMP/opt" checkout -q v0.1.0          # what the host runs today
 
-: > "$MOCK_LOG"
-if DISK_WATCH_REPO="$TMP/missing" bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'missing Git checkout accepted'
-fi
-grep -Fq 'Not a Git checkout' "$TMP/err" || fail 'missing checkout diagnostic absent'
-[[ ! -s "$MOCK_LOG" ]] || fail 'missing checkout invoked Git or installer'
+# systemctl mock: the test scan fails when fail-smoke-<installed version> exists.
+cat > "$TMP/bin/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+[[ "$*" == 'start disk-watch.service' ]] || exit 66
+echo "smoke $(cat "$MOCK_DIR/installed")" >> "$MOCK_LOG"
+[[ ! -e $MOCK_DIR/fail-smoke-$(cat "$MOCK_DIR/installed") ]]
+MOCK
+chmod +x "$TMP/bin/systemctl"
+export PATH="$TMP/bin:$PATH" MOCK_DIR="$TMP" MOCK_LOG="$TMP/log"
+export DISK_WATCH_REPO="$TMP/opt" DISK_WATCH_STATE_DIR="$TMP/state"
+echo 1 > "$TMP/installed"
+up() { : > "$MOCK_LOG"; bash "$RUNNER" "$@" > "$TMP/out" 2> "$TMP/err"; }
+installed() { cat "$TMP/installed"; }
+state() { awk -v k="$1" '$1==k {print $3}' "$TMP/state/deploy.state"; }
 
-: > "$MOCK_LOG"
-if MOCK_DIRTY=1 bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'dirty checkout accepted'
-fi
-grep -Fq 'Checkout has local modifications' "$TMP/err" || fail 'dirty checkout diagnostic absent'
-! grep -Eq 'pull|install' "$MOCK_LOG" || fail 'dirty checkout triggered pull/install'
+# A repository hook must never run as root during the update.
+printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$TMP" > "$TMP/opt/.git/hooks/post-checkout"
+chmod +x "$TMP/opt/.git/hooks/post-checkout"
 
-: > "$MOCK_LOG"
-if MOCK_STATUS_FAIL=before bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'failed initial Git status accepted'
-fi
-grep -Fq 'Cannot inspect Git checkout; update aborted' "$TMP/err" || fail 'initial status error diagnostic missing'
-! grep -Eq 'pull|install' "$MOCK_LOG" || fail 'initial status error triggered pull/install'
+# Invalid arguments are rejected before anything else.
+! up --version 'v1;rm' || fail 'malformed tag accepted'
+! up --rollback --check || fail '--check with --rollback accepted'
+! up --bogus || fail 'unknown option accepted'
 
-: > "$MOCK_LOG"
-if MOCK_PULL_FAIL=1 bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'failed pull accepted'
-fi
-grep -Fxq 'git -c core.hooksPath=/dev/null -c core.fsmonitor=false pull --ff-only' "$MOCK_LOG" || fail 'updater did not require fast-forward pull with hooks/fsmonitor disabled'
-! grep -Fq 'install' "$MOCK_LOG" || fail 'failed pull triggered installer'
+# Missing checkout.
+! DISK_WATCH_REPO="$TMP/missing" bash "$RUNNER" > /dev/null 2> "$TMP/err" || fail 'missing checkout accepted'
+grep -Fq 'Not a Git checkout' "$TMP/err" || fail 'missing checkout diagnostic'
 
-: > "$MOCK_LOG"
-if MOCK_STATUS_FAIL=after bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'failed post-pull Git status accepted'
-fi
-grep -Fq 'Cannot inspect Git checkout after pull' "$TMP/err" || fail 'post-pull status error diagnostic missing'
-! grep -Fq 'install' "$MOCK_LOG" || fail 'post-pull status error triggered installer'
+# Preview installs nothing.
+up --check || { cat "$TMP/err"; fail '--check failed'; }
+grep -Fq 'Target:    v0.2.0' "$TMP/out" || fail '--check did not pick latest tag'
+grep -Fq 'version 2' "$TMP/out" || fail '--check did not list the commits'
+[[ ! -s $MOCK_LOG && $(installed) == 1 && ! -e $TMP/state/deploy.state ]] || fail '--check installed or saved state'
 
-: > "$MOCK_LOG"
-if MOCK_DIRTY_AFTER_PULL=1 bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'dirty checkout after pull accepted'
-fi
-grep -Fq 'Checkout has local modifications after pull' "$TMP/err" || fail 'post-pull dirty diagnostic missing'
-! grep -Fq 'install' "$MOCK_LOG" || fail 'post-pull dirty checkout triggered installer'
+# Default: newest release tag, never untagged main.
+up || { cat "$TMP/err"; fail 'default update failed'; }
+[[ $(installed) == 2 ]] || fail 'default did not install v0.2.0'
+grep -Fxq 'smoke 2' "$MOCK_LOG" || fail 'no test scan after install'
+[[ $(state current) == v0.2.0 && $(state previous) == unknown ]] || fail 'state after first update'
+[[ $(stat -c %a "$TMP/state/deploy.state") == 600 ]] || fail 'deploy.state not private'
+[[ ! -e $TMP/hook-ran ]] || fail 'repository hook ran during update'
 
-: > "$MOCK_LOG"
-if MOCK_PREFLIGHT_FAIL=1 bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'failed preflight accepted'
-fi
-grep -Fq 'installed files were not replaced' "$TMP/err" || fail 'preflight failure diagnostic absent'
-grep -Fxq 'install --preflight' "$MOCK_LOG" || fail 'preflight not invoked'
-! grep -Fxq 'install' "$MOCK_LOG" || fail 'failed preflight invoked deployment'
+# Already installed: nothing happens.
+up --latest && grep -Fq 'Already installed' "$TMP/out" && [[ ! -s $MOCK_LOG ]] || fail 'reinstalled same version'
 
-: > "$MOCK_LOG"
-if MOCK_INSTALL_FAIL=1 bash "$RUNNER" > "$TMP/out" 2> "$TMP/err"; then
-  fail 'failed installation accepted'
-fi
-grep -Fq 'Install failed. Previous revision: aaaaaaaa' "$TMP/err" ||
-  fail 'failed installation diagnostic missing old revision'
-grep -Fxq 'install' "$MOCK_LOG" || fail 'installation was not attempted'
+# Explicit version (downgrade) and rollback.
+up --version v0.1.0 && [[ $(installed) == 1 ]] || fail '--version v0.1.0'
+[[ $(state current) == v0.1.0 && $(state previous) == v0.2.0 ]] || fail 'state after --version'
+up --rollback && [[ $(installed) == 2 ]] || fail '--rollback'
+[[ $(state current) == v0.2.0 && $(state previous) == v0.1.0 ]] || fail 'state after --rollback'
+! up --version v9.9.9 || fail 'missing tag accepted'
+grep -Fq 'Release tag not found' "$TMP/err" || fail 'missing tag diagnostic'
 
-: > "$MOCK_LOG"
-bash "$RUNNER" > "$TMP/out" 2> "$TMP/err" || fail 'clean update failed'
-cat > "$TMP/expected" <<'EXPECTED'
-git -c core.fsmonitor=false status --porcelain
-git rev-parse HEAD
-git -c core.hooksPath=/dev/null -c core.fsmonitor=false pull --ff-only
-git -c core.fsmonitor=false status --porcelain
-install --preflight
-install
-git rev-parse --short HEAD
-EXPECTED
-diff -u "$TMP/expected" "$MOCK_LOG" || fail 'update operations ran out of order'
-grep -Fq 'Disk Watch updated to bbbbbbb' "$TMP/out" || fail 'success diagnostic absent'
+# Failed test scan on the new version: previous version is reinstalled.
+touch "$TMP/fail-smoke-3"
+! up --main || fail 'failed test scan reported success'
+[[ $(installed) == 2 ]] || fail 'not restored after failed test scan'
+grep -Fq 'Restored v0.2.0' "$TMP/err" || fail 'restore not reported'
+[[ $(state current) == v0.2.0 ]] || fail 'state changed after failed update'
+rm "$TMP/fail-smoke-3"
 
-echo 'PASS: offline updater checkout, pre/post-pull status failures, post-pull dirty-tree, hook/fsmonitor-suppressed fast-forward, preflight, deployment failure and success flow'
+# Failed preflight: nothing of the new version is installed, old one is reinstalled.
+touch "$TMP/fail-preflight-3"
+! up --main || fail 'failed preflight reported success'
+! grep -Fxq 'install 3' "$MOCK_LOG" || fail 'installed despite failed preflight'
+[[ $(installed) == 2 ]] || fail 'not on previous version after failed preflight'
+rm "$TMP/fail-preflight-3"
+
+# Unreleased main on explicit request.
+up --main && [[ $(installed) == 3 ]] || fail '--main'
+[[ $(state current) == main@* ]] || fail 'main label'
+
+# Dirty checkout is refused before fetching or installing.
+echo local >> "$TMP/opt/VERSION"
+! up --latest || fail 'dirty checkout accepted'
+grep -Fq 'local modifications' "$TMP/err" && [[ ! -s $MOCK_LOG ]] || fail 'dirty checkout diagnostic or side effects'
+git -C "$TMP/opt" checkout -q -- VERSION
+
+# Rollback without recorded history.
+rm "$TMP/state/deploy.state"
+! up --rollback || fail 'rollback without history accepted'
+grep -Fq 'No previous version recorded' "$TMP/err" || fail 'rollback diagnostic'
+
+echo 'PASS: updater release selection, preview, rollback and automatic restore (offline, real Git)'

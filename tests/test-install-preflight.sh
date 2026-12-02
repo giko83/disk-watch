@@ -4,22 +4,12 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-# The installer must verify the completed snapshot AFTER backup and BEFORE
-# the first write to installed paths. The verifier itself is exercised with
-# valid, corrupted and incomplete fixtures in test-verify-snapshot.sh.
+# The installer must not replace files before the config check.
 awk '
-  /if ! bash \.\/scripts\/backup-installed.sh/ {backup=NR}
-  /if ! bash \.\/scripts\/verify-installed-snapshot.sh "\$backup_dir"/ {verify=NR}
+  /bash \.\/scripts\/check-config.sh/ {check=NR}
   /install -m 750 disk-watch.sh/ {deploy=NR}
-  END {exit !(backup > 0 && verify > backup && deploy > verify)}
-' "$ROOT/install.sh" || { echo 'FAIL: missing pre-deployment snapshot verification gate' >&2; exit 1; }
-# The now-mandatory verifier uses GNU find and cat. Keep both in preflight
-# so a missing tool cannot cause a failure only after a backup is created.
-grep -Fq 'awk sort find cat; do' "$ROOT/install.sh" ||
-  { echo 'FAIL: installer preflight omits snapshot-verifier prerequisites' >&2; exit 1; }
-# Guard against omitting a deployed executable from the pre-install snapshot.
-grep -Fq '/usr/local/sbin/disk-watch-health.sh \' "$ROOT/install.sh" ||
-  { echo 'FAIL: installer backup omits disk-watch-health.sh' >&2; exit 1; }
+  END {exit !(check > 0 && deploy > check)}
+' "$ROOT/install.sh" || { echo 'FAIL: installer deploys before checking the config' >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -28,9 +18,7 @@ mkdir -p "$TMP/source" "$TMP/mock-bin"
 cp "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/disk-watch.sh" "$ROOT/disk-watch-health.sh" "$ROOT/disk-watch-smart.sh" \
    "$ROOT/disk-watch.service" "$ROOT/disk-watch.timer" "$TMP/source/"
 mkdir -p "$TMP/source/scripts"
-cp "$ROOT/scripts/backup-installed.sh" "$ROOT/scripts/check-config.sh" \
-   "$ROOT/scripts/verify-installed-snapshot.sh" "$ROOT/scripts/plan-installed-restore.sh" \
-   "$ROOT/scripts/rehearse-installed-restore.sh" "$TMP/source/scripts/"
+cp "$ROOT/scripts/check-config.sh" "$TMP/source/scripts/"
 
 # If the preflight ever calls systemctl rather than just checking availability,
 # the mock leaves a detectable marker and fails.
@@ -90,7 +78,7 @@ bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err" ||
 # A hard link has no symlink marker but can share an inode with a file
 # outside the checkout. Reject deploy inputs, recovery helpers and even
 # the installer itself before any root or systemctl operation.
-for linked in disk-watch-health.sh scripts/backup-installed.sh install.sh; do
+for linked in disk-watch-health.sh scripts/check-config.sh install.sh; do
   alias="$TMP/alias-$(basename "$linked")"
   ln "$TMP/source/$linked" "$alias"
   if bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err"; then
@@ -122,45 +110,6 @@ fi
 grep -Fq 'missing or empty update.sh' "$TMP/err" ||
   fail 'missing updater diagnostic absent'
 mv "$TMP/missing-updater" "$TMP/source/update.sh"
-
-# A missing backup helper must be caught before any installed file changes.
-mv "$TMP/source/scripts/backup-installed.sh" "$TMP/missing-backup"
-if bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err"; then
-  fail 'missing backup helper passed preflight'
-fi
-grep -Fq 'missing or empty scripts/backup-installed.sh' "$TMP/err" ||
-  fail 'missing backup helper diagnostic absent'
-mv "$TMP/missing-backup" "$TMP/source/scripts/backup-installed.sh"
-
-# Reject a syntactically broken backup helper.
-printf '%s\n' 'if then' >> "$TMP/source/scripts/backup-installed.sh"
-if bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err"; then
-  fail 'broken backup helper syntax passed preflight'
-fi
-grep -Fq 'invalid Bash syntax' "$TMP/err" ||
-  fail 'invalid backup helper diagnostic absent'
-cp "$ROOT/scripts/backup-installed.sh" "$TMP/source/scripts/backup-installed.sh"
-
-# Recovery helpers are not installed on hosts, but must remain usable from
-# the checkout before an update that may require manual restoration.
-for helper in verify-installed-snapshot.sh plan-installed-restore.sh rehearse-installed-restore.sh; do
-  mv "$TMP/source/scripts/$helper" "$TMP/missing-$helper"
-  if bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err"; then
-    fail "missing recovery helper $helper passed preflight"
-  fi
-  grep -Fq "missing or empty scripts/$helper" "$TMP/err" ||
-    fail "missing recovery helper diagnostic for $helper"
-  mv "$TMP/missing-$helper" "$TMP/source/scripts/$helper"
-
-  printf '%s\n' 'if then' >> "$TMP/source/scripts/$helper"
-  if bash "$TMP/source/install.sh" --preflight > "$TMP/out" 2> "$TMP/err"; then
-    fail "broken recovery helper $helper passed preflight"
-  fi
-  grep -Fq 'invalid Bash syntax' "$TMP/err" ||
-    fail "invalid recovery helper syntax diagnostic for $helper"
-  cp "$ROOT/scripts/$helper" "$TMP/source/scripts/$helper"
-done
-[[ ! -e "$TMP/systemctl.called" ]] || fail 'recovery helper preflight invoked systemctl'
 
 # A missing or broken config metadata checker must block deployment preflight.
 mv "$TMP/source/scripts/check-config.sh" "$TMP/missing-config-check"
