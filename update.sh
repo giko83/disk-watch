@@ -93,9 +93,13 @@ main() {
   require_clean 'before update'
   installed=$(read_state current)
   installed_sha=${installed%% *} installed_label=${installed#* }
+  recorded=1
   if [[ -z $installed ]]; then
-    # First run with this updater: the checkout's HEAD is what was installed.
-    installed_sha=$(git_safe rev-parse HEAD) installed_label=unknown
+    # Nothing recorded yet (fresh clone or an older installer): the installed
+    # files are unknown, so always install the target. The checkout's HEAD is
+    # the best guess for a restore if that install fails.
+    recorded=0
+    installed_sha=$(git_safe rev-parse HEAD) installed_label=unrecorded
   fi
 
   if [[ $mode == rollback ]]; then
@@ -124,8 +128,9 @@ main() {
   echo "Installed: $installed_label ($(git_safe rev-parse --short "$installed_sha"))"
   echo "Target:    $target_label ($(git_safe rev-parse --short "$target_sha"))"
   if ((check)); then
+    ((recorded)) || echo 'No version recorded by update.sh yet: the target will be installed. Compared with the checkout:'
     if [[ $installed_sha == "$target_sha" ]]; then
-      echo 'Already installed; nothing to do.'
+      if ((recorded)); then echo 'Already installed; nothing to do.'; else echo 'The checkout is already at the target commit.'; fi
     elif git_safe merge-base --is-ancestor "$installed_sha" "$target_sha"; then
       echo 'Changes:'; git_safe log --oneline --no-decorate "$installed_sha..$target_sha"
     else
@@ -134,7 +139,7 @@ main() {
     fi
     exit 0
   fi
-  if [[ $installed_sha == "$target_sha" && $mode != rollback ]]; then
+  if ((recorded)) && [[ $installed_sha == "$target_sha" && $mode != rollback ]]; then
     echo 'Already installed; nothing to do.'
     exit 0
   fi

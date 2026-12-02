@@ -4,6 +4,13 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 
 ## Unreleased
 
+## v0.2.0 - 2026-12-02
+
+Consolidation release: tested update and rollback, monitor self-health, rewritten documentation.
+
+### Fixed (update)
+- On a host where `update.sh` has recorded nothing yet (fresh clone or older install), the target release is always installed instead of being reported as "already installed" because the checkout happened to be at the same commit.
+
 ### Added
 - The monitor reports its own failure: `disk-watch.service` has `OnFailure=disk-watch-failure.service`, which runs `disk-watch.sh failed` and sends `DISK WATCH FAILING` with the last service log lines, repeated every `MONITOR_FAILURE_REPEAT_HOURS` (6). The next successful scan sends `DISK WATCH RECOVERED`.
 - Daily summary (`disk-watch.sh daily`, `disk-watch-daily.timer`, 08:00): monitor status, last successful scan, active SMART alerts, disks with readings. A missing summary reveals a host or notification path that is down. `DAILY_REPORT=off` disables it.

@@ -82,7 +82,7 @@ Then create the GitHub release from the tag; the workflow attaches the portable 
 
 ## Replacing an old installation
 
-Versions before the release-based updater have no `deploy.state`. Run the normal update on that host: the version currently checked out in `/opt/disk-watch` is treated as installed, so `--rollback` works from the second update onwards. If the old checkout has local changes, inspect them and discard with `sudo git -C /opt/disk-watch checkout -- .` before updating. Make sure `/etc/disk-watch.conf` exists (root, mode 600) first.
+Versions before the release-based updater have no `deploy.state`. Run the normal update on that host: with nothing recorded, the target release is always installed, and if that fails the commit currently checked out in `/opt/disk-watch` is reinstalled. `--rollback` works from the second update onwards. If the old checkout has local changes, inspect them and discard with `sudo git -C /opt/disk-watch checkout -- .` before updating. Make sure `/etc/disk-watch.conf` exists (root, mode 600) first.
 
 ## smartd integration
 
