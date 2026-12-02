@@ -84,7 +84,7 @@ grep -Fq 'version 2' "$TMP/out" || fail '--check did not list the commits'
 up || { cat "$TMP/err"; fail 'default update failed'; }
 [[ $(installed) == 2 ]] || fail 'default did not install v0.2.0'
 grep -Fxq 'smoke 2' "$MOCK_LOG" || fail 'no test scan after install'
-[[ $(state current) == v0.2.0 && $(state previous) == unknown ]] || fail 'state after first update'
+[[ $(state current) == v0.2.0 && $(state previous) == unrecorded ]] || fail 'state after first update'
 [[ $(stat -c %a "$TMP/state/deploy.state") == 600 ]] || fail 'deploy.state not private'
 [[ ! -e $TMP/hook-ran ]] || fail 'repository hook ran during update'
 
@@ -128,5 +128,17 @@ git -C "$TMP/opt" checkout -q -- VERSION
 rm "$TMP/state/deploy.state"
 ! up --rollback || fail 'rollback without history accepted'
 grep -Fq 'No previous version recorded' "$TMP/err" || fail 'rollback diagnostic'
+
+# Fresh clone whose HEAD already is the newest release: nothing is recorded,
+# so the release must still be installed (not "already installed").
+rm -rf "$TMP/fresh" "$TMP/state2"
+git clone -q "$TMP/origin.git" "$TMP/fresh"
+git -C "$TMP/fresh" checkout -q v0.2.0
+echo 0 > "$TMP/installed"
+: > "$MOCK_LOG"
+DISK_WATCH_REPO="$TMP/fresh" DISK_WATCH_STATE_DIR="$TMP/state2" bash "$RUNNER" --check > "$TMP/out" 2>&1 || fail 'fresh --check failed'
+grep -Fq 'No version recorded' "$TMP/out" && [[ ! -s $MOCK_LOG ]] || fail 'fresh --check output or side effects'
+DISK_WATCH_REPO="$TMP/fresh" DISK_WATCH_STATE_DIR="$TMP/state2" bash "$RUNNER" > "$TMP/out" 2>&1 || { cat "$TMP/out"; fail 'fresh install failed'; }
+[[ $(installed) == 2 ]] || fail 'fresh clone at newest tag was not installed'
 
 echo 'PASS: updater release selection, preview, rollback and automatic restore (offline, real Git)'
