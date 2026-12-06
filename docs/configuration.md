@@ -50,6 +50,15 @@ Used only by `disk-watch.sh alerts`; details in [alerts](alerts.md). Each value 
 
 The daily summary time is a systemd setting: `sudo systemctl edit disk-watch-daily.timer` and set `[Timer]` / `OnCalendar=` (clear it first with an empty `OnCalendar=` line). The override survives updates.
 
+## Wake policy
+
+Controls whether Disk Watch may start a SMART read that could spin up a disk. Details and the USB-SATA example in [SMART without waking USB disks](smart-usb-standby.md).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WAKE_POLICY_DEFAULT` | `allow-wake-on-demand` | Policy for disks without an entry. |
+| `WAKE_POLICY["KEY"]` | | `never-wake`, `allow-wake-on-demand` or `allow-scheduled`. KEY is a `/dev` path (symlinks such as `/dev/disk/by-id/...` are resolved) or a saved disk ID. |
+
 ## Command-line and environment overrides
 
 | Setting | Command line | Environment | Config | Default |

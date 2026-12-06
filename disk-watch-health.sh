@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 help() {
 cat <<'HELP'
-Usage: disk-watch.sh status|disks|health|history|report [options]
+Usage: disk-watch.sh status|disks|health|history|report|policy [options]
   status                         Cached journal and SMART summary
   disks                          Last saved health reading per disk
   health                         Same as disks; accepts --refresh
@@ -17,28 +17,33 @@ Options:
   --device ID        Explicit /dev path for refresh, or cached path/serial filter
   --refresh          Save a fresh SMART snapshot (health only)
   --wake-ok          Required with --refresh: SMART may spin up sleeping disks
+  --scheduled        Refresh on behalf of a scheduler; only for disks with wake policy allow-scheduled
+  policy [--device PATH] [--diagnose]  Show wake policy (never-wake|allow-wake-on-demand|allow-scheduled)
+  --config FILE      Config providing WAKE_POLICY (default /etc/disk-watch.conf)
   --retain-per-disk N  Opt-in retention on refresh: keep newest N rows per ID (1..999999)
 Reading existing reports never calls smartctl, journalctl or any disk device.
 HELP
 }
 (($#)) || { help >&2; exit 2; }
 action=$1; shift
-case $action in status|disks|health|history|report) ;; *) help >&2; exit 2;; esac
+case $action in status|disks|health|history|report|policy) ;; *) help >&2; exit 2;; esac
 state=${DISK_WATCH_STATE_DIR:-/var/lib/disk-watch}
-format=text device='' since='' refresh=0 wake=0 retain=0 retain_set=0
+format=text device='' since='' refresh=0 wake=0 scheduled=0 diagnose=0 config_file='' retain=0 retain_set=0
 while (($#)); do
  case $1 in
   --help|-h) help; exit 0 ;;
-  --state-dir|--format|--device|--since|--retain-per-disk)
+  --state-dir|--format|--device|--since|--retain-per-disk|--config)
     key=$1
     (($# >= 2)) && [[ -n $2 ]] || { echo "Missing value: $key" >&2; exit 2; }
     case $key in
       --state-dir) state=$2;; --format) format=$2;; --device) device=$2;; --since) since=$2;;
-      --retain-per-disk) retain=$2; retain_set=1;;
+      --retain-per-disk) retain=$2; retain_set=1;; --config) config_file=$2;;
     esac
     shift 2;;
   --refresh) refresh=1; shift;;
   --wake-ok) wake=1; shift;;
+  --scheduled) scheduled=1; shift;;
+  --diagnose) diagnose=1; shift;;
   *) echo "Unknown option: $1" >&2; exit 2;;
  esac
 done
@@ -48,18 +53,18 @@ case $format in text|tsv|metrics-tsv|csv|jsonl|prometheus) ;; *)
   echo 'Extended SMART metrics require disks, health, history or report' >&2; exit 2;
 }
 [[ -z $since || ( $action == report && $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ) ]] || { echo 'Use report --since YYYY-MM-DD' >&2; exit 2; }
-[[ -z $device || $action == history || $action == health ]] || { echo 'Only health/history accept --device' >&2; exit 2; }
+[[ -z $device || $action == history || $action == health || $action == policy ]] || { echo 'Only health/history/policy accept --device' >&2; exit 2; }
 [[ $action != history || -n $device ]] || { echo 'history requires --device' >&2; exit 2; }
 if ((retain_set)); then
   [[ $retain =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Use --retain-per-disk N with an integer from 1 to 999999' >&2; exit 2; }
-  [[ $action == health && $refresh == 1 && $wake == 1 && -n $device ]] || {
+  [[ $action == health && $refresh == 1 && $wake == 1 && $scheduled == 0 && -n $device ]] || {
     echo '--retain-per-disk requires health --device /dev/DEVICE --refresh --wake-ok' >&2; exit 2;
   }
 fi
 # Read-only exports (#30): render the extended metrics stream; nothing is
 # written, installed or sent, and smartctl/journalctl are never called.
 if [[ $format == csv || $format == jsonl || $format == prometheus ]]; then
-  [[ $action != status && $refresh == 0 && $wake == 0 ]] || {
+  [[ $action != status && $action != policy && $refresh == 0 && $wake == 0 && $scheduled == 0 ]] || {
     echo "--format $format is a read-only export for disks, health, history or report" >&2; exit 2;
   }
   [[ $format != prometheus || $action == disks || $action == health ]] || {
@@ -157,12 +162,87 @@ if [[ $format == csv || $format == jsonl || $format == prometheus ]]; then
   bash "${BASH_SOURCE[0]}" "${export_args[@]}" | awk -F '\t' "$export_awk"
   exit
 fi
-if ((refresh || wake)); then
-  [[ $action == health && $refresh == 1 && $wake == 1 && -n $device ]] || {
-    echo 'Live read requires health --device /dev/DEVICE --refresh --wake-ok' >&2; exit 2;
+if ((refresh || wake || scheduled)); then
+  [[ $action == health && $refresh == 1 && ( $wake == 1 || $scheduled == 1 ) && ! ( $wake == 1 && $scheduled == 1 ) && -n $device ]] || {
+    echo 'Live read requires health --device /dev/DEVICE --refresh with --wake-ok (on demand) or --scheduled (scheduler, allow-scheduled disks only)' >&2; exit 2;
   }
 fi
+[[ $diagnose == 0 || $action == policy ]] || { echo '--diagnose is only valid with policy' >&2; exit 2; }
+[[ $action != policy || $refresh == 0 ]] || { echo 'policy never reads a disk' >&2; exit 2; }
 db="$state/health/snapshots.tsv"
+
+# ---- Wake policy (#28). Config is read in a subshell; its content is never printed.
+declare -A WAKE_POLICY=()
+WAKE_POLICY_DEFAULT=allow-wake-on-demand
+load_wake_policy() {
+  local cfg=${config_file:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}} out key
+  if [[ ! -e $cfg ]]; then
+    [[ -z $config_file && -z ${DISK_WATCH_CONFIG:-} ]] && return 0
+    echo "Missing config: $cfg" >&2; return 1
+  fi
+  [[ -r $cfg ]] || { echo "Cannot read config: $cfg" >&2; return 1; }
+  out=$(bash -c 'declare -A WAKE_POLICY=(); WAKE_POLICY_DEFAULT=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
+                 declare -p WAKE_POLICY; printf "WAKE_POLICY_DEFAULT=%q\n" "$WAKE_POLICY_DEFAULT"' _ "$cfg") || {
+    echo "Cannot evaluate wake policy from $cfg" >&2; return 1; }
+  eval "${out/declare -A/declare -gA}"
+  [[ -n $WAKE_POLICY_DEFAULT ]] || WAKE_POLICY_DEFAULT=allow-wake-on-demand
+  [[ $WAKE_POLICY_DEFAULT =~ ^(never-wake|allow-wake-on-demand|allow-scheduled)$ ]] || { echo "Invalid WAKE_POLICY_DEFAULT: $WAKE_POLICY_DEFAULT" >&2; return 1; }
+  for key in "${!WAKE_POLICY[@]}"; do
+    [[ ${WAKE_POLICY[$key]} =~ ^(never-wake|allow-wake-on-demand|allow-scheduled)$ ]] || { echo "Invalid wake policy for a configured disk: ${WAKE_POLICY[$key]}" >&2; return 1; }
+  done
+}
+policy_rank() { case $1 in never-wake) echo 0;; allow-wake-on-demand) echo 1;; *) echo 2;; esac; }
+# Sets eff_policy/eff_source. Matches /dev paths (symlinks resolved) and saved IDs
+# of snapshots recorded for that path; the strictest matching policy wins.
+effective_policy() {
+  local dev=$1 res key k id sdev p
+  res=$(readlink -f -- "$dev" 2>/dev/null || printf '%s' "$dev")
+  eff_policy=$WAKE_POLICY_DEFAULT; eff_source='default'
+  local best=-1
+  consider() {
+    local r; r=$(policy_rank "$1")
+    if ((best < 0 || r < best)); then best=$r; eff_policy=$1; eff_source=$2; fi
+  }
+  for key in "${!WAKE_POLICY[@]}"; do
+    [[ $key == /* ]] || continue
+    k=$(readlink -f -- "$key" 2>/dev/null || printf '%s' "$key")
+    [[ $k == "$res" || $key == "$dev" ]] && consider "${WAKE_POLICY[$key]}" "WAKE_POLICY[$key]"
+  done
+  if [[ -s $db ]]; then
+    while IFS=$'\t' read -r sdev id; do
+      [[ -n ${WAKE_POLICY[$id]+x} ]] || continue
+      k=$(readlink -f -- "$sdev" 2>/dev/null || printf '%s' "$sdev")
+      [[ $k == "$res" || $sdev == "$dev" ]] && consider "${WAKE_POLICY[$id]}" "WAKE_POLICY[$id] via saved snapshot"
+    done < <(awk -F '\t' 'NR>1 && NF>=13 {print $2 "\t" $3}' "$db" | sort -u)
+  fi
+  return 0
+}
+if [[ $action == policy ]]; then
+  load_wake_policy || exit 1
+  echo "Default wake policy: $WAKE_POLICY_DEFAULT"
+  if ((${#WAKE_POLICY[@]})); then
+    echo 'Configured per-disk policies:'
+    for key in $(printf '%s\n' "${!WAKE_POLICY[@]}" | sort); do printf '  %s = %s\n' "$key" "${WAKE_POLICY[$key]}"; done
+  else echo 'Configured per-disk policies: none'; fi
+  if [[ -n $device ]]; then effective_policy "$device"; echo "Effective policy for $device: $eff_policy (source: $eff_source)"; fi
+  echo 'never-wake: no SMART read of the disk is ever started by Disk Watch. allow-wake-on-demand: only an explicit health --refresh --wake-ok. allow-scheduled: also --scheduled refreshes.'
+  if ((diagnose)); then
+    echo 'Diagnosis from the existing smartd log (no disk is contacted):'
+    if ! command -v journalctl >/dev/null 2>&1; then echo '  journalctl unavailable; nothing to diagnose'
+    else
+      found=$(journalctl -u smartmontools -u smartd -b --no-pager 2>/dev/null | sed -n 's/.*Device: \(\/dev\/[A-Za-z0-9_\/-]*\).*no ATA CHECK POWER STATUS support.*/\1/p' | sort -u || true)
+      if [[ -z $found ]]; then echo '  No "no ATA CHECK POWER STATUS support" message found in this boot (absence is not proof of safe standby).'
+      else
+        while IFS= read -r dev; do
+          effective_policy "$dev"
+          echo "  $dev: power status UNSUPPORTED; smartctl -n standby cannot be trusted to avoid a spin-up. Effective policy: $eff_policy"
+          [[ $eff_policy == never-wake ]] || echo "    Recommendation: set WAKE_POLICY[\"$dev\"]=never-wake (prefer the persistent /dev/disk/by-id path)."
+        done <<<"$found"
+      fi
+    fi
+  fi
+  exit 0
+fi
 header=$'timestamp_utc\tdevice\tid\tmodel\thealth\ttemperature_c\tpower_on_hours\treallocated\tpending\tmedia_errors\tgb_written\twear_percent\tlast_test'
 storage_header="$header"$'	interface	write_counter	write_raw	bytes_per_unit	wear_counter	wear_raw	erase_counter	erase_raw'
 missing_metrics=$'unavailable	unavailable	unavailable	unavailable	unavailable	unavailable	unavailable	unavailable'
@@ -303,6 +383,12 @@ if ((refresh)); then
   snapshot_targets_safe || { echo 'Unsafe SMART snapshot storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
   snapshot_header_safe || { echo 'Incompatible SMART snapshot header; refusing to append' >&2; exit 1; }
   snapshot_rows_safe || { echo 'Malformed SMART snapshot rows; refusing to append' >&2; exit 1; }
+  load_wake_policy || { echo 'Wake policy cannot be evaluated; refusing to read the disk (no smartctl was run)' >&2; exit 1; }
+  effective_policy "$device"
+  if [[ $eff_policy == never-wake ]] || { ((scheduled)) && [[ $eff_policy != allow-scheduled ]]; }; then
+    echo "Refusing SMART read of $device: wake policy is $eff_policy (source: $eff_source); no smartctl was run" >&2
+    exit 3
+  fi
   command -v smartctl >/dev/null || { echo 'smartctl required only for live refresh' >&2; exit 1; }
   echo "SMART read from $device may wake disk" >&2
   # smartctl uses an eight-bit exit mask, not a simple success/failure code.

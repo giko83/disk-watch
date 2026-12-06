@@ -60,3 +60,31 @@ Look for the list of devices and `Monitoring N ATA/SATA ... devices`. Historical
 - A failing disk should not be kept in service solely to preserve standby. Keep verified backups and plan replacement.
 
 This procedure intentionally avoids a disk-specific sleep timer: USB enclosure firmware, mount behavior, and power management differ between systems.
+
+## Wake policy per disk (#28)
+
+Disk Watch itself reads SMART only on an explicit `health --device /dev/X --refresh --wake-ok`. You can additionally declare, per disk, that it must never do so:
+
+```sh
+# /etc/disk-watch.conf
+WAKE_POLICY["/dev/disk/by-id/usb-EXAMPLE_BACKUP_DISK"]=never-wake   # e.g. the USB-SATA Restic disk
+```
+
+| Policy | Explicit `--refresh --wake-ok` | `--refresh --scheduled` (schedulers) |
+| --- | --- | --- |
+| `never-wake` | refused (exit 3) | refused |
+| `allow-wake-on-demand` (default) | allowed | refused |
+| `allow-scheduled` | allowed | allowed |
+
+A refusal happens **before** `smartctl` runs. If several entries match one disk (path, alias or saved ID) the strictest wins. If the config cannot be evaluated or contains an invalid value, the refresh is refused. Use the persistent by-id path as key: a saved-ID key only works after a snapshot for that path exists. Cached reports (`health`, `history`, `report`, `alerts`) are never affected.
+
+Diagnose without contacting any disk (reads only the existing smartd log):
+
+```sh
+disk-watch.sh policy --device /dev/disk/by-id/usb-EXAMPLE_BACKUP_DISK
+disk-watch.sh policy --diagnose
+```
+
+`--diagnose` lists devices for which smartd logged `no ATA CHECK POWER STATUS support`; for these `smartctl -n standby` is **not** treated as safe, and a `never-wake` entry is recommended. The absence of that message is not proof of safe standby.
+
+Limits: verified with mocked `smartctl`/`journalctl` only (`bash tests/test-wake-policy.sh`), not with a real USB bridge. The policy only governs Disk Watch; `smartd`, mounts, backups and other software can still wake a disk. No `hdparm` is required.

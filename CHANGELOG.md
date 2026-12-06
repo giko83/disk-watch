@@ -4,6 +4,9 @@ All notable changes to Disk Watch are documented here. Entries under **Unrelease
 
 ## Unreleased
 
+### Added
+- Per-disk wake policy (#28): `WAKE_POLICY["/dev/disk/by-id/..."]` (or saved ID) = `never-wake|allow-wake-on-demand|allow-scheduled`, plus `WAKE_POLICY_DEFAULT`. `health --refresh` refuses never-wake disks before any `smartctl` call; the new `--scheduled` refresh (for a future scheduler) is accepted only for `allow-scheduled`; the strictest matching policy wins and an unevaluable config fails safe. New read-only `policy [--device PATH] [--diagnose]` command lists policies and flags USB-SATA bridges whose smartd log says `no ATA CHECK POWER STATUS support`. The default stays backward compatible (explicit `--refresh --wake-ok`). Offline mock tests only; no hardware validation, and Disk Watch cannot stop other software from waking a disk.
+
 ## v0.2.0 - 2026-12-02
 
 Consolidation release: tested update and rollback, monitor self-health, rewritten documentation.

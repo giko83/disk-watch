@@ -22,7 +22,7 @@ while ((${#pre_args[@]} >= 2)) && [[ ${pre_args[0]} == --config || ${pre_args[0]
   pre_args=("${pre_args[@]:2}")
 done
 case "${pre_args[0]:-}" in
-  status|disks|health|history|report)
+  status|disks|health|history|report|policy)
     report_state=$(report_state_dir "$pre_state" "$pre_config")
     if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
     exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${pre_args[@]}" ;;
@@ -97,7 +97,7 @@ esac
 CONFIG=${cli_config:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ ! -r "$CONFIG" ]]; then echo "Missing config: $CONFIG" >&2; exit 1; fi
 # Per-device alert overrides may be set by the config (declared before sourcing).
-declare -A ALERT_DEVICE_THRESHOLDS=()
+declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=()
 # shellcheck source=/dev/null
 source "$CONFIG"
 HOST_LABEL=${HOST_LABEL:-$(hostname -s)}

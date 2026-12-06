@@ -28,3 +28,10 @@ TRANSPORT=telegram
 # ALERT_COOLDOWN_HOURS=24            # repeat warnings
 # ALERT_CRITICAL_REPEAT_HOURS=6      # critical events are never silenced indefinitely
 # ALERT_DEVICE_THRESHOLDS["DISK-SERIAL:TEMP_WARN"]=50   # per saved disk ID
+
+# Wake policy per disk (see docs/smart-usb-standby.md). Values: never-wake,
+# allow-wake-on-demand (default: explicit `health --refresh --wake-ok`),
+# allow-scheduled (also `--scheduled` refreshes from a scheduler).
+# Prefer persistent /dev/disk/by-id paths; a saved disk ID also works once a snapshot exists.
+# WAKE_POLICY_DEFAULT=allow-wake-on-demand
+# WAKE_POLICY["/dev/disk/by-id/usb-EXAMPLE_BACKUP_DISK"]=never-wake
