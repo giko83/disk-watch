@@ -11,12 +11,19 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/smartctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SMART_CALL_LOG"
+if [[ ${SMART_STANDBY:-0} == 1 && $1 == -n ]]; then echo 'Device is in STANDBY mode, exit(2)'; exit 2; fi
 case $1 in
   -t) echo "Testing has begun."; exit "${SMART_START_EXIT:-0}" ;;
   *) cat "$SMART_FIXTURE"; exit "${SMART_PROBE_EXIT:-0}" ;;
 esac
 MOCK
-chmod +x "$TMP/bin/smartctl"
+cat > "$TMP/bin/sendmail" <<'MOCK'
+#!/usr/bin/env bash
+{ cat; echo '----'; } >> "$MAIL_LOG"
+MOCK
+chmod +x "$TMP/bin/smartctl" "$TMP/bin/sendmail"
+export MAIL_LOG="$TMP/mail"
+: > "$TMP/mail"
 export PATH="$TMP/bin:$PATH" SMART_CALL_LOG="$TMP/calls" DISK_WATCH_STATE_DIR="$TMP/state"
 unset DISK_WATCH_CONFIG
 conf="$TMP/conf"
@@ -43,6 +50,9 @@ Short self-test routine
 recommended polling time: 	 (   2) minutes.
 Extended self-test routine
 recommended polling time: 	 ( 465) minutes.
+SMART Self-test log structure revision number 1
+Num  Test_Description    Status                  Remaining  LifeTime(hours)  LBA_of_first_error
+# 1  Short offline       Completed without error       00%     12000         -
 FIX
 cat > "$TMP/nvme" <<'FIX'
 Model Number:                       Samsung SSD 980 1TB
@@ -77,7 +87,7 @@ grep -Fq 'Nothing started' "$TMP/out" || fail 'preview did not say nothing start
 run --device /dev/sda --type short --wake-ok --yes || { cat "$TMP/err"; fail 'start failed'; }
 grep -Fxq -- '-t short -- /dev/sda' "$TMP/calls" || fail 'unexpected start command'
 [[ $(starts) -eq 1 ]] || fail 'start count'
-awk -F '\t' 'NR==2 && $3=="WD-WCC7K0000001" && $5=="short" && $6=="started" && $7=="expected_minutes=2" {ok=1} END {exit !ok}' "$TMP/state/selftest/log.tsv" || fail 'log row'
+awk -F '\t' 'NR==2 && $3=="WD-WCC7K0000001" && $5=="short" && $6=="started" && $7 ~ /^baseline=[0-9]+ expected_minutes=2$/ {ok=1} END {exit !ok}' "$TMP/state/selftest/log.tsv" || fail 'log row'
 [[ $(stat -c %a "$TMP/state/selftest/log.tsv") == 600 ]] || fail 'log not private'
 grep -Fq 'SECRET-TOKEN-VALUE' "$TMP/out" "$TMP/err" && fail 'config secret leaked'
 
@@ -125,4 +135,87 @@ exec 8>&-
 mkdir -p "$TMP/elsewhere" "$TMP/s2"; ln -s "$TMP/elsewhere" "$TMP/s2/selftest"
 rc=0; DISK_WATCH_STATE_DIR="$TMP/s2" run --device /dev/sda --type short --wake-ok --yes || rc=$?
 [[ $rc -eq 1 && $(calls) -eq $n ]] || fail 'symlinked storage accepted'
-echo 'PASS: on-demand SMART self-tests (allowlisted types, preview, capability/identity/in-progress refusals, wake policy, lock, log) with mocked smartctl'
+# ---- #25: status (offline) and check (reconcile from the drive log).
+exec 9>&-
+n=$(calls)
+out=$(bash "$SCRIPT" --config "$conf" smart-test status --device WD-WCC7K0000001)
+grep -Fq 'State:   start_failed' <<<"$out" || fail 'status of failed start'
+[[ $(calls) -eq $n ]] || fail 'status contacted a disk'
+lastrow() { tail -n 1 "$TMP/state/selftest/log.tsv" | cut -f 6; }
+rows() { wc -l < "$TMP/state/selftest/log.tsv"; }
+check() { (($#)) || set -- --device WD-WCC7K0000001; bash "$SCRIPT" --config "$conf" smart-test check "$@" >"$TMP/out" 2>"$TMP/err"; }
+newtop() { sed "s/^# 1 .*/$1\n# 2  Short offline       Completed without error       00%     12000         -/" "$TMP/ata" > "$TMP/fx"; }
+start_ata() { SMART_FIXTURE="$TMP/ata" run --device /dev/sda --type short --wake-ok --yes || { cat "$TMP/err"; fail 'start'; }; }
+
+start_ata
+out=$(bash "$SCRIPT" --config "$conf" smart-test status)
+grep -Fq 'State:   pending' <<<"$out" || fail 'pending state'
+# Running: recorded once, not on every check.
+sed 's/(   0)\tThe previous self-test routine completed/( 249)\tSelf-test routine in progress... 90% of test remaining./' "$TMP/ata" > "$TMP/run"
+SMART_FIXTURE="$TMP/run" check || { cat "$TMP/err"; fail 'check running'; }
+[[ $(lastrow) == running ]] && grep -Fq '90% of test remaining' "$TMP/out" || fail 'running not recorded'
+r=$(rows); SMART_FIXTURE="$TMP/run" check; [[ $(rows) -eq $r ]] || fail 'running recorded twice'
+# Standby: never woken, nothing recorded.
+SMART_STANDBY=1 SMART_FIXTURE="$TMP/run" check; [[ $(rows) -eq $r ]] && grep -Fq 'not woken' "$TMP/out" || fail 'standby handling'
+grep -Eq '^-n standby ' "$TMP/calls" || fail 'check did not use -n standby'
+# Completed: recorded, no notification with the default SELFTEST_NOTIFY=problems.
+newtop '# 1  Short offline       Completed without error       00%     12001         -'
+SMART_FIXTURE="$TMP/fx" check
+[[ $(lastrow) == completed && ! -s $TMP/mail ]] || fail 'completed result or unexpected notification'
+r=$(rows); SMART_FIXTURE="$TMP/fx" check; [[ $(rows) -eq $r ]] && grep -Fq 'No pending' "$TMP/out" || fail 'closed test rechecked'
+grep -Fq 'State:   completed' <(bash "$SCRIPT" --config "$conf" smart-test status) || fail 'status after completion'
+
+# Failed: recorded and notified.
+cp "$TMP/fx" "$TMP/ata.base"
+SMART_FIXTURE="$TMP/ata.base" run --device /dev/sda --type short --wake-ok --yes
+newtop '# 1  Short offline       Completed: read failure       90%     12002         1234567'
+SMART_FIXTURE="$TMP/fx" check
+[[ $(lastrow) == failed ]] && grep -Fq 'SMART SELF-TEST FAILED' "$TMP/mail" || fail 'failure not recorded/notified'
+grep -Fq 'SECRET-TOKEN-VALUE' "$TMP/mail" "$TMP/out" && fail 'secret leaked in notification'
+# Lost test (not running, no new log entry): aborted and notified.
+: > "$TMP/mail"; start_ata
+SMART_FIXTURE="$TMP/ata" check
+[[ $(lastrow) == aborted ]] && grep -Fq 'SMART SELF-TEST ABORTED' "$TMP/mail" || fail 'lost test not reported as aborted'
+# Aborted by host in the log.
+: > "$TMP/mail"; start_ata
+newtop '# 1  Short offline       Aborted by host               90%     12003         -'
+SMART_FIXTURE="$TMP/fx" check; [[ $(lastrow) == aborted && -s $TMP/mail ]] || fail 'host abort'
+# A new entry identical to the baseline is still recognised (it shifts the old one down).
+start_ata
+sed 's/^# 1 \(.*\)/# 1 \1\n# 2 \1/' "$TMP/ata" > "$TMP/fx"
+SMART_FIXTURE="$TMP/fx" check; [[ $(lastrow) == completed ]] || fail 'identical new entry missed'
+
+# The path now shows another disk: unavailable, kept open, never attributed.
+start_ata
+: > "$TMP/mail"
+sed 's/WD-WCC7K0000001/WD-OTHERDISK0002/' "$TMP/ata" > "$TMP/other"
+SMART_FIXTURE="$TMP/other" check
+[[ $(lastrow) == unavailable && ! -s $TMP/mail ]] && grep -Fq 'not taken from another disk' "$TMP/out" || fail 'other disk attributed'
+grep -c $'\tWD-OTHERDISK0002\t' "$TMP/state/selftest/log.tsv" >/dev/null && fail 'other disk got a row'
+r=$(rows); SMART_FIXTURE="$TMP/other" check; [[ $(rows) -eq $r ]] || fail 'repeated unavailable recorded'
+newtop '# 1  Short offline       Completed without error       00%     12004         -'
+SMART_FIXTURE="$TMP/fx" check; [[ $(lastrow) == completed ]] || fail 'unavailable test not reconciled later'
+
+# never-wake on check: no smartctl call, kept open.
+start_ata; n=$(calls)
+bash "$SCRIPT" --config "$conf.nw" smart-test check --device /dev/sda >"$TMP/out" 2>&1
+[[ $(calls) -eq $n && $(lastrow) == unavailable ]] || fail 'check contacted a never-wake disk'
+# SELFTEST_NOTIFY=all also reports success; =off silences failures; invalid fails.
+: > "$TMP/mail"; { cat "$conf"; echo 'SELFTEST_NOTIFY=all'; echo 'HOST_LABEL=nas1'; } > "$conf.all"
+newtop '# 1  Short offline       Completed without error       00%     12005         -'
+SMART_FIXTURE="$TMP/fx" bash "$SCRIPT" --config "$conf.all" smart-test check --device /dev/sda >/dev/null
+grep -Fq 'SMART SELF-TEST COMPLETED - nas1 - WD-WCC7K0000001' "$TMP/mail" || fail 'SELFTEST_NOTIFY=all'
+start_ata; : > "$TMP/mail"; { cat "$conf"; echo 'SELFTEST_NOTIFY=off'; } > "$conf.off"
+SMART_FIXTURE="$TMP/ata" bash "$SCRIPT" --config "$conf.off" smart-test check --device /dev/sda >/dev/null
+[[ $(lastrow) == aborted && ! -s $TMP/mail ]] || fail 'SELFTEST_NOTIFY=off'
+{ cat "$conf"; echo 'SELFTEST_NOTIFY=loud'; } > "$conf.inv"; start_ata
+! bash "$SCRIPT" --config "$conf.inv" smart-test check --device /dev/sda >/dev/null 2>&1 || fail 'invalid SELFTEST_NOTIFY accepted'
+
+# NVMe log format.
+printf 'Self-test Log (NVMe Log 0x06)\nSelf-test status: No self-test in progress\nNum  Test_Description  Status                       Power_on_Hours  Failing_LBA  NSID Seg SCT Code\n 0   Short             Completed without error               1234            -     -   -   -    -\n' | cat "$TMP/nvme" - > "$TMP/nvme.base"
+SMART_FIXTURE="$TMP/nvme.base" run --device /dev/nvme0 --type short --wake-ok --yes
+sed 's/^ 0   Short.*/ 0   Short             Aborted: Controller Reset             1235            -     -   -   -    -/' "$TMP/nvme.base" > "$TMP/fx"
+SMART_FIXTURE="$TMP/fx" check --device S64ANS0T000001
+[[ $(lastrow) == aborted ]] || fail 'nvme result'
+! bash "$SCRIPT" smart-test status --type short >/dev/null 2>&1 || fail 'status accepted --type'
+echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications) with mocked smartctl'

@@ -66,6 +66,8 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh history --device ID` | All saved readings for one disk | No |
 | `disk-watch.sh health --device /dev/X --refresh --wake-ok` | Take a SMART reading now and save it | **Yes, may wake it** |
 | `disk-watch.sh smart-test start --device /dev/X --type short\|long --wake-ok [--yes]` | Preview, then start a SMART self-test | **Yes, wakes it** |
+| `disk-watch.sh smart-test status` | Saved state of the last self-test per disk | No |
+| `disk-watch.sh smart-test check` | Read results of pending self-tests and notify on problems | Only disks already awake |
 | `disk-watch.sh alerts [--dry-run]` | Check saved readings against thresholds and notify | No |
 
 Installed path is `/usr/local/sbin/disk-watch.sh`; run it with `sudo`. `--help` lists every option.
@@ -95,7 +97,7 @@ There are two independent ways to get SMART information:
 - Journal rotation can drop messages between two runs; Disk Watch does not detect that gap.
 - A Telegram "accepted" response or a queued mail does not prove that someone read the message.
 - Disk names in disconnect events are best-effort and marked low confidence.
-- SMART self-tests start only on demand; their progress, results and schedules are planned in the [issues](https://github.com/giko83/disk-watch/issues).
+- SMART self-tests start only on demand, and results are read only when you run `smart-test check`; schedules are planned in [#20](https://github.com/giko83/disk-watch/issues/20).
 
 ## Documentation
 

@@ -59,6 +59,12 @@ Controls whether Disk Watch may start a SMART read that could spin up a disk. De
 | `WAKE_POLICY_DEFAULT` | `allow-wake-on-demand` | Policy for disks without an entry. |
 | `WAKE_POLICY["KEY"]` | | `never-wake`, `allow-wake-on-demand` or `allow-scheduled`. KEY is a `/dev` path (symlinks such as `/dev/disk/by-id/...` are resolved) or a saved disk ID. |
 
+## SMART self-tests
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SELFTEST_NOTIFY` | `problems` | When `smart-test check` sends a notification: `problems` (failed or aborted tests), `all` (also completed ones) or `off`. |
+
 ## Command-line and environment overrides
 
 | Setting | Command line | Environment | Config | Default |
@@ -81,6 +87,7 @@ All under the state directory, private (`700` directory, `600` files):
 | `topology.state` | `scan` | Controllers currently known as disconnected, and reset cooldowns. |
 | `alerts.state` | `alerts` | Active SMART alert conditions and when they were last notified. |
 | `health/snapshots.tsv` | `health --refresh --wake-ok` | SMART reading history (serials, models, counters). |
+| `selftest/log.tsv` | `smart-test start`, `smart-test check` | Self-tests started and their observed states, per disk ID. |
 | `deploy.state` | `update.sh` | Installed and previous version, used by `--rollback`. |
 | `*.lock` | all | Prevent overlapping runs. |
 

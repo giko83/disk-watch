@@ -98,7 +98,7 @@ done
 command_name=${command_name:-scan}
 [[ $dry_run == 0 || $command_name == alerts ]] || { echo '--dry-run is only valid with alerts' >&2; exit 2; }
 case "$command_name" in
-  init|scan|check|test|smart|daily|failed|alerts) ;;
+  init|scan|check|test|smart|daily|failed|alerts|message) ;;
   *) echo "Unknown command: $command_name" >&2; usage >&2; exit 2 ;;
 esac
 
@@ -421,6 +421,13 @@ case "$command_name" in
   test)
     notify "TEST DISK WATCH - $HOST_LABEL" "Disk Watch notification test from $HOST_LABEL."
     echo 'Notification submitted; verify receipt.'
+    ;;
+  message)
+    # Internal: first stdin line is the subject, the rest the body (used by smart-test check).
+    IFS= read -r subject || true
+    body=$(cat)
+    [[ -n $subject ]] || { echo 'message: empty subject' >&2; exit 2; }
+    notify "$subject" "$body"
     ;;
   smart)
     subject="SMART ALERT - $HOST_LABEL - ${SMARTD_DEVICE:-unknown}"

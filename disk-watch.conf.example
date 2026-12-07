@@ -35,3 +35,7 @@ TRANSPORT=telegram
 # Prefer persistent /dev/disk/by-id paths; a saved disk ID also works once a snapshot exists.
 # WAKE_POLICY_DEFAULT=allow-wake-on-demand
 # WAKE_POLICY["/dev/disk/by-id/usb-EXAMPLE_BACKUP_DISK"]=never-wake
+
+# SMART self-test results reported by `smart-test check` (docs/selftest.md):
+# problems (failed/aborted, default), all (also completed) or off.
+# SELFTEST_NOTIFY=problems
