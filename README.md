@@ -70,6 +70,7 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh smart-test start --device /dev/X --type short\|long --wake-ok [--yes]` | Preview, then start a SMART self-test | **Yes, wakes it** |
 | `disk-watch.sh smart-test status` | Saved state of the last self-test per disk | No |
 | `disk-watch.sh smart-test check` | Read results of pending self-tests and notify on problems | Only disks already awake |
+| `disk-watch.sh smart-test history --format csv\|jsonl` | Export the self-test log | No |
 | `disk-watch.sh smart-test run-scheduled` | Hourly timer: `check`, then start tests due in `SELFTEST_SCHEDULE` (off by default) | Only `allow-scheduled` disks |
 | `disk-watch.sh alerts [--dry-run]` | Check saved readings against thresholds and notify | No |
 

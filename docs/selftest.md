@@ -86,6 +86,17 @@ Each start (or failed start) appends a row to `<state>/selftest/log.tsv` (privat
 timestamp_utc  device  id  model  type  event  detail
 ```
 
+Export and retention:
+
+```sh
+disk-watch.sh smart-test history [--device ID|PATH] --format tsv|csv|jsonl   # read-only
+sudo disk-watch.sh smart-test prune --retain-per-disk 50                       # explicit, deletes older rows
+```
+
+- `history` never contacts a disk. CSV cells starting with `= + - @` are prefixed with `'` so spreadsheets do not run them.
+- `prune` keeps the newest N rows per disk ID and always keeps every row from a disk's last start on, so an open test is never lost. It rewrites the file atomically under the self-test lock. Nothing is pruned automatically; at a few rows per test the log stays small for years.
+- Backup and restore: see [operations](operations.md#back-up-and-restore-the-disk-history).
+
 `event` is `started`, `start_failed`, or a state written by `check` (`running`, `completed`, `failed`, `aborted`, `unavailable`). For `started`, `detail` holds `baseline=` (checksum of the newest drive log entry at start) and the drive's duration estimate `expected_minutes=N`; for results it holds the drive's log line or the reason. Rows are only appended.
 
 ## Not supported

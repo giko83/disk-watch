@@ -263,4 +263,24 @@ S3="$TMP/s6"; n=$(calls); sched $t0 "$conf.bad1"; [[ $(calls) -eq $n ]] && grep 
 n=$(calls); S3="$TMP/s5"; sched $t0 "$conf.miss"; [[ $(calls) -eq $n ]] && grep -Fq 'not present' "$TMP/out" || fail 'missing device not skipped'
 ! bash "$SCRIPT" smart-test start --device /dev/sda --type short --scheduled --yes >/dev/null 2>&1 || fail '--scheduled with --yes accepted'
 grep -Fq 'SECRET-TOKEN-VALUE' "$TMP/out" "$TMP/err" && fail 'secret leaked by run-scheduled'
-echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications; scheduled runs) with mocked smartctl'
+# ---- #21: export and explicit retention of the self-test log.
+L="$TMP/state/selftest/log.tsv"
+n=$(calls)
+[[ $(bash "$SCRIPT" smart-test history | wc -l) -eq $(wc -l < "$L") ]] || fail 'tsv history'
+bash "$SCRIPT" smart-test history --format jsonl --device S64ANS0T000001 > "$TMP/j"
+[[ -s $TMP/j ]] && ! grep -v '"id":"S64ANS0T000001"' "$TMP/j" | grep -q . || fail 'jsonl filter'
+bash "$SCRIPT" smart-test history --format csv | head -n 1 | grep -Fxq 'timestamp_utc,device,id,model,type,event,detail' || fail 'csv header'
+[[ $(calls) -eq $n ]] || fail 'history contacted a disk'
+! bash "$SCRIPT" smart-test status --format csv >/dev/null 2>&1 || fail '--format accepted outside history'
+! bash "$SCRIPT" smart-test prune >/dev/null 2>&1 || fail 'prune without N accepted'
+# Leave one test open, then prune to 1 row per disk: the open test keeps its start row.
+start_ata
+before=$(cksum < "$L")
+bash "$SCRIPT" smart-test prune --retain-per-disk 1 >"$TMP/out" || fail 'prune failed'
+[[ $(cksum < "$L") != "$before" && $(stat -c %a "$L") == 600 ]] || fail 'prune did not rewrite privately'
+[[ $(awk -F '\t' 'NR>1 && $3=="WD-WCC7K0000001"' "$L" | wc -l) -eq 1 ]] || fail 'prune kept too many rows'
+grep -Fq 'State:   pending' <(bash "$SCRIPT" smart-test status --device WD-WCC7K0000001) || fail 'prune lost the open test'
+SMART_FIXTURE="$TMP/run" check; SMART_FIXTURE="$TMP/run" bash "$SCRIPT" smart-test prune --retain-per-disk 1 >/dev/null
+grep -Fq 'State:   running' <(bash "$SCRIPT" smart-test status --device WD-WCC7K0000001) || fail 'prune broke a running test'
+head -n 1 "$L" | grep -Fxq $'timestamp_utc\tdevice\tid\tmodel\ttype\tevent\tdetail' || fail 'prune lost header'
+echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications; scheduled runs; history export and prune) with mocked smartctl'

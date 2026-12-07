@@ -9,6 +9,8 @@ Usage: disk-watch.sh smart-test start --device /dev/PATH --type short|long --wak
        disk-watch.sh smart-test status [--device ID|PATH]
        disk-watch.sh smart-test check [--device ID|PATH]
        disk-watch.sh smart-test run-scheduled
+       disk-watch.sh smart-test history [--device ID|PATH] [--format tsv|csv|jsonl]
+       disk-watch.sh smart-test prune --retain-per-disk N
   start    Check the disk, show what would run, and start the self-test with --yes
   status   Saved state of the last self-test per disk; never contacts a disk
   check    Read the drive's self-test log for tests still pending and record the
@@ -20,6 +22,8 @@ Usage: disk-watch.sh smart-test start --device /dev/PATH --type short|long --wak
 Options:
   --device PATH      Explicit /dev path for start; prefer /dev/disk/by-id/...
   --type short|long  Firmware self-test kind. Both are read-only for user data.
+  history  Export the self-test log (read-only; csv cells are formula-neutralised)
+  prune    Keep the newest N log rows per disk; rows of a still-open test are always kept
   --wake-ok          Required for start: checking and testing may spin up a sleeping disk
   --scheduled        Instead of --wake-ok/--yes, for schedulers: only allow-scheduled disks;
                      a missing device is skipped
@@ -33,15 +37,16 @@ HELP
 }
 (($#)) || { help >&2; exit 2; }
 action=$1; shift
-case $action in start|status|check|run-scheduled) ;; --help|-h) help; exit 0;; *) help >&2; exit 2;; esac
+case $action in start|status|check|run-scheduled|history|prune) ;; --help|-h) help; exit 0;; *) help >&2; exit 2;; esac
 state=${DISK_WATCH_STATE_DIR:-/var/lib/disk-watch}
-device='' type='' wake=0 yes=0 scheduled=0 config_file=''
+device='' type='' wake=0 yes=0 scheduled=0 config_file='' format=tsv format_set=0 retain=''
 while (($#)); do
   case $1 in
     --help|-h) help; exit 0 ;;
-    --device|--type|--config|--state-dir)
+    --device|--type|--config|--state-dir|--format|--retain-per-disk)
       (($# >= 2)) && [[ -n $2 ]] || { echo "Missing value: $1" >&2; exit 2; }
-      case $1 in --device) device=$2;; --type) type=$2;; --config) config_file=$2;; --state-dir) state=$2;; esac
+      case $1 in --device) device=$2;; --type) type=$2;; --config) config_file=$2;; --state-dir) state=$2;;
+        --format) format=$2; format_set=1;; --retain-per-disk) retain=$2;; esac
       shift 2 ;;
     --wake-ok) wake=1; shift ;;
     --yes) yes=1; shift ;;
@@ -57,6 +62,14 @@ if [[ $action == start ]]; then
 else
   [[ -z $type && $wake == 0 && $yes == 0 && $scheduled == 0 ]] || { echo "smart-test $action accepts only --device, --config and --state-dir" >&2; exit 2; }
   [[ $action != run-scheduled || -z $device ]] || { echo 'run-scheduled takes disks from SELFTEST_SCHEDULE, not --device' >&2; exit 2; }
+fi
+[[ $format_set == 0 || $action == history ]] || { echo '--format is only valid with history' >&2; exit 2; }
+[[ $format =~ ^(tsv|csv|jsonl)$ ]] || { echo 'Use --format tsv|csv|jsonl' >&2; exit 2; }
+if [[ $action == prune ]]; then
+  [[ $retain =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Use prune --retain-per-disk N with an integer from 1 to 999999' >&2; exit 2; }
+  [[ -z $device ]] || { echo 'prune applies to every disk; --device is not accepted' >&2; exit 2; }
+else
+  [[ -z $retain ]] || { echo '--retain-per-disk is only valid with prune' >&2; exit 2; }
 fi
 valid_dev_path() {
   [[ $1 == /dev/* && $1 != *$'\n'* && $1 != *$'\t'* && $1 != *'//'* && ! $1 =~ (^|/)\.\.?(/|$) ]]
@@ -91,6 +104,48 @@ summary() {
 }
 open_state() { [[ $1 == pending || $1 == running || $1 == unavailable ]]; }
 
+if [[ $action == history ]]; then
+  log_compatible || { echo 'Incompatible self-test log header' >&2; exit 1; }
+  [[ -s $log ]] || { printf '%s\n' "$log_header" | { [[ $format == jsonl ]] && cat >/dev/null || tr '\t' "$([[ $format == csv ]] && echo , || printf '\t')"; }; exit 0; }
+  SELFTEST_FILTER=$device awk -F '\t' -v fmt="$format" '
+    function esc(v,   o,i,c) { o=""; for (i=1;i<=length(v);i++) { c=substr(v,i,1)
+        if (c=="\\") o=o "\\\\"; else if (c=="\"") o=o "\\\""; else if (c ~ /[[:cntrl:]]/) o=o " "; else o=o c }; return o }
+    function cell(v) { if (v ~ /^[=+@-]/) v="\047" v; if (v ~ /[",\r\n]/ || v ~ /^ | $/) { gsub(/"/, "\"\"", v); v="\"" v "\"" }; return v }
+    BEGIN { want=ENVIRON["SELFTEST_FILTER"] }
+    NR==1 { for (i=1;i<=NF;i++) h[i]=$i; n=NF
+            if (fmt=="tsv") print; else if (fmt=="csv") { l=""; for (i=1;i<=n;i++) l=l (i>1?",":"") h[i]; print l }; next }
+    NF!=n { next }
+    want!="" && $2!=want && $3!=want { next }
+    fmt=="tsv" { print; next }
+    fmt=="csv" { l=""; for (i=1;i<=n;i++) l=l (i>1?",":"") cell($i); print l; next }
+    { l="{"; for (i=1;i<=n;i++) l=l (i>1?",":"") "\"" h[i] "\":\"" esc($i) "\""; print l "}" }
+  ' "$log"
+  exit 0
+fi
+if [[ $action == prune ]]; then
+  targets_safe || { echo 'Unsafe self-test storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
+  log_compatible || { echo 'Incompatible self-test log header; nothing pruned' >&2; exit 1; }
+  [[ -s $log ]] || { echo 'No self-test log; nothing to prune.'; exit 0; }
+  umask 077
+  exec 9>>"$lock"
+  flock -n 9 || { echo 'Another self-test command is running; try again later' >&2; exit 1; }
+  tmp=$(mktemp "$dir/.log-prune.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  # Keep the newest N rows per disk ID, plus every row from its last start on,
+  # so an open test never loses the row that identifies it.
+  awk -F '\t' -v max="$retain" '
+    FNR==NR { if (FNR>1) { total[$3]++; if ($6=="started" || $6=="start_failed") last[$3]=total[$3] }; next }
+    FNR==1 { print; next }
+    { seen[$3]++; if (seen[$3] > total[$3]-max || seen[$3] >= last[$3]) print }
+  ' "$log" "$log" > "$tmp" || { echo 'Cannot build pruned log; nothing changed' >&2; exit 1; }
+  before=$(($(wc -l < "$log") - 1)) after=$(($(wc -l < "$tmp") - 1))
+  chmod 600 -- "$tmp"
+  targets_safe || { echo 'Unsafe self-test storage path; nothing changed' >&2; exit 1; }
+  mv -f -- "$tmp" "$log"
+  trap - EXIT
+  echo "Pruned self-test log: $before rows -> $after rows (newest $retain per disk, open tests kept)"
+  exit 0
+fi
 if [[ $action == status ]]; then
   log_compatible || { echo 'Incompatible self-test log header' >&2; exit 1; }
   rows=$(summary)
