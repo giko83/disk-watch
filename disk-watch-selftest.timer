@@ -1,0 +1,10 @@
+[Unit]
+Description=Check SMART self-test results and start scheduled self-tests (none unless configured)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Unit=disk-watch-selftest.service
+
+[Install]
+WantedBy=timers.target

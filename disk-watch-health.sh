@@ -181,7 +181,7 @@ load_wake_policy() {
     echo "Missing config: $cfg" >&2; return 1
   fi
   [[ -r $cfg ]] || { echo "Cannot read config: $cfg" >&2; return 1; }
-  out=$(bash -c 'declare -A WAKE_POLICY=(); WAKE_POLICY_DEFAULT=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
+  out=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); WAKE_POLICY_DEFAULT=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
                  declare -p WAKE_POLICY; printf "WAKE_POLICY_DEFAULT=%q\n" "$WAKE_POLICY_DEFAULT"' _ "$cfg") || {
     echo "Cannot evaluate wake policy from $cfg" >&2; return 1; }
   eval "${out/declare -A/declare -gA}"

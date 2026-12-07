@@ -13,7 +13,7 @@ report_state_dir() { # $1 CLI state dir, $2 CLI config; prints the state dir or 
   # Reports must keep working without a readable config (e.g. non-root users).
   [[ -r $config ]] || return 0
   # shellcheck source=/dev/null
-  (declare -A ALERT_DEVICE_THRESHOLDS=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
+  (declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
 }
 pre_config='' pre_state=''
 pre_args=("$@")
@@ -104,8 +104,9 @@ esac
 
 CONFIG=${cli_config:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ ! -r "$CONFIG" ]]; then echo "Missing config: $CONFIG" >&2; exit 1; fi
-# Per-device alert overrides may be set by the config (declared before sourcing).
-declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=()
+# Associative arrays the config may set must be declared before sourcing it,
+# in every place that sources it, or a "KEY"-indexed assignment fails.
+declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=()
 # shellcheck source=/dev/null
 source "$CONFIG"
 HOST_LABEL=${HOST_LABEL:-$(hostname -s)}

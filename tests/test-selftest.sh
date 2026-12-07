@@ -139,7 +139,7 @@ rc=0; DISK_WATCH_STATE_DIR="$TMP/s2" run --device /dev/sda --type short --wake-o
 exec 9>&-
 n=$(calls)
 out=$(bash "$SCRIPT" --config "$conf" smart-test status --device WD-WCC7K0000001)
-grep -Fq 'State:   start_failed' <<<"$out" || fail 'status of failed start'
+grep -Fq 'State:   pending' <<<"$out" || fail 'failed start hid the open test'
 [[ $(calls) -eq $n ]] || fail 'status contacted a disk'
 lastrow() { tail -n 1 "$TMP/state/selftest/log.tsv" | cut -f 6; }
 rows() { wc -l < "$TMP/state/selftest/log.tsv"; }
@@ -218,4 +218,49 @@ sed 's/^ 0   Short.*/ 0   Short             Aborted: Controller Reset           
 SMART_FIXTURE="$TMP/fx" check --device S64ANS0T000001
 [[ $(lastrow) == aborted ]] || fail 'nvme result'
 ! bash "$SCRIPT" smart-test status --type short >/dev/null 2>&1 || fail 'status accepted --type'
-echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications) with mocked smartctl'
+# ---- #20: run-scheduled (disabled by default, allow-scheduled only, hours, due, no overlap).
+export TZ=UTC
+S3="$TMP/s3"
+sched() { DISK_WATCH_STATE_DIR="$S3" DISK_WATCH_NOW_EPOCH=$1 bash "$SCRIPT" --config "$2" smart-test run-scheduled >"$TMP/out" 2>"$TMP/err"; }
+slog() { cat "$S3/selftest/log.tsv" 2>/dev/null || true; }
+day=86400 t0=1796004000   # 2026-12-01T03:00:00Z, inside the default 2-6 window
+n=$(calls)
+sched $t0 "$conf" || fail 'default run-scheduled failed'
+grep -Fq 'SELFTEST_SCHEDULE is empty' "$TMP/out" && [[ $(calls) -eq $n ]] || fail 'empty schedule did something'
+{ cat "$conf"; echo 'SELFTEST_SCHEDULE["/dev/null"]="short:7 long:30"'; } > "$conf.s1"
+sched $t0 "$conf.s1"; [[ $(calls) -eq $n ]] && grep -Fq 'wake policy is allow-wake-on-demand' "$TMP/err" || fail 'scheduled start without allow-scheduled'
+{ cat "$conf.s1"; echo 'WAKE_POLICY["/dev/null"]=allow-scheduled'; } > "$conf.s2"
+sched $((t0 + 8*3600)) "$conf.s2"; [[ $(calls) -eq $n ]] && grep -Fq 'Outside SELFTEST_HOURS' "$TMP/out" || fail 'hours window ignored'
+# First run: the long test (it covers the short one).
+SMART_FIXTURE="$TMP/ata" sched $t0 "$conf.s2" || { cat "$TMP/err"; fail 'scheduled run'; }
+grep -Fxq -- '-t long -- /dev/null' "$TMP/calls" || fail 'long not started first'
+[[ $(slog | grep -c $'\tstarted\t') -eq 1 ]] || fail 'scheduled start count'
+# While open: nothing new, even when due.
+n=$(calls); SMART_STANDBY=1 sched $((t0 + day)) "$conf.s2"
+[[ $(grep -c '^-t ' "$TMP/calls") -eq $(starts) && $(slog | grep -c $'\tstarted\t') -eq 1 ]] && grep -Fq 'still open' "$TMP/out" || fail 'started while a test was open'
+# Completed (via the check inside run-scheduled), then short is not due before 7 days after the long one.
+sed 's/^# 1 .*/# 1  Extended offline    Completed without error       00%     12010         -/' "$TMP/ata" > "$TMP/done"
+SMART_FIXTURE="$TMP/done" sched $((t0 + day)) "$conf.s2"
+slog | tail -n 1 | grep -Fq $'\tcompleted\t' || fail 'run-scheduled did not check results'
+SMART_FIXTURE="$TMP/done" sched $((t0 + 3*day)) "$conf.s2"; grep -Fq 'no self-test due' "$TMP/out" || fail 'short due too early'
+SMART_FIXTURE="$TMP/done" sched $((t0 + 8*day)) "$conf.s2"
+tail -n 1 "$TMP/calls" | grep -Fxq -- '-t short -- /dev/null' || fail 'short not started when due'
+# A refusal after probing is logged so the disk is not probed again within a day.
+SMART_FIXTURE="$TMP/done" bash "$SCRIPT" --config "$conf" --state-dir "$S3" smart-test check --device /dev/null >/dev/null 2>&1 || true
+{ cat "$conf"; echo 'WAKE_POLICY["/dev/null"]=allow-scheduled'; echo 'SELFTEST_SCHEDULE["/dev/null"]="long:1"'; } > "$conf.s3"
+S3="$TMP/s4"
+SMART_FIXTURE="$TMP/f1" sched $t0 "$conf.s3"
+slog | tail -n 1 | grep -Fq $'\tstart_failed\trefused by checks' || fail 'scheduled refusal not logged'
+n=$(calls); SMART_FIXTURE="$TMP/f1" sched $((t0 + 3600)) "$conf.s3"
+[[ $(calls) -eq $n ]] || fail 'refused disk probed again within a day'
+SMART_FIXTURE="$TMP/ata" sched $((t0 + day)) "$conf.s3"; tail -n 1 "$TMP/calls" | grep -Fxq -- '-t long -- /dev/null' || fail 'retry after a day'
+# Invalid schedule/hours and missing device are safe.
+{ cat "$conf"; echo 'WAKE_POLICY["/dev/null"]=allow-scheduled'; echo 'SELFTEST_SCHEDULE["/dev/null"]="weekly"'; } > "$conf.bad1"
+S3="$TMP/s6"; n=$(calls); sched $t0 "$conf.bad1"; [[ $(calls) -eq $n ]] && grep -Fq 'Invalid SELFTEST_SCHEDULE' "$TMP/err" || fail 'invalid schedule'
+{ cat "$conf.s2"; echo 'SELFTEST_HOURS=25-3'; } > "$conf.bad2"
+! sched $t0 "$conf.bad2" || fail 'invalid hours accepted'
+{ cat "$conf"; echo 'WAKE_POLICY_DEFAULT=allow-scheduled'; echo 'SELFTEST_SCHEDULE["/dev/disk/by-id/missing-disk"]="short:1"'; } > "$conf.miss"
+n=$(calls); S3="$TMP/s5"; sched $t0 "$conf.miss"; [[ $(calls) -eq $n ]] && grep -Fq 'not present' "$TMP/out" || fail 'missing device not skipped'
+! bash "$SCRIPT" smart-test start --device /dev/sda --type short --scheduled --yes >/dev/null 2>&1 || fail '--scheduled with --yes accepted'
+grep -Fq 'SECRET-TOKEN-VALUE' "$TMP/out" "$TMP/err" && fail 'secret leaked by run-scheduled'
+echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications; scheduled runs) with mocked smartctl'

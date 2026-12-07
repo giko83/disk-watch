@@ -8,15 +8,21 @@ cat <<'HELP'
 Usage: disk-watch.sh smart-test start --device /dev/PATH --type short|long --wake-ok [--yes]
        disk-watch.sh smart-test status [--device ID|PATH]
        disk-watch.sh smart-test check [--device ID|PATH]
+       disk-watch.sh smart-test run-scheduled
   start    Check the disk, show what would run, and start the self-test with --yes
   status   Saved state of the last self-test per disk; never contacts a disk
   check    Read the drive's self-test log for tests still pending and record the
            outcome. Skips disks in standby (never wakes one) and never-wake disks.
            Notifies per SELFTEST_NOTIFY (problems|all|off, default problems).
+  run-scheduled  For disk-watch-selftest.timer: runs check, then starts the tests
+           due in SELFTEST_SCHEDULE (empty by default: nothing is started) inside
+           SELFTEST_HOURS, only on disks with wake policy allow-scheduled.
 Options:
   --device PATH      Explicit /dev path for start; prefer /dev/disk/by-id/...
   --type short|long  Firmware self-test kind. Both are read-only for user data.
   --wake-ok          Required for start: checking and testing may spin up a sleeping disk
+  --scheduled        Instead of --wake-ok/--yes, for schedulers: only allow-scheduled disks;
+                     a missing device is skipped
   --yes              Start the test; without it only the preview is shown
   --config FILE      Config providing WAKE_POLICY, SELFTEST_NOTIFY (default /etc/disk-watch.conf)
   --state-dir DIR    Override state storage (self-test log in DIR/selftest/log.tsv)
@@ -27,9 +33,9 @@ HELP
 }
 (($#)) || { help >&2; exit 2; }
 action=$1; shift
-case $action in start|status|check) ;; --help|-h) help; exit 0;; *) help >&2; exit 2;; esac
+case $action in start|status|check|run-scheduled) ;; --help|-h) help; exit 0;; *) help >&2; exit 2;; esac
 state=${DISK_WATCH_STATE_DIR:-/var/lib/disk-watch}
-device='' type='' wake=0 yes=0 config_file=''
+device='' type='' wake=0 yes=0 scheduled=0 config_file=''
 while (($#)); do
   case $1 in
     --help|-h) help; exit 0 ;;
@@ -39,21 +45,25 @@ while (($#)); do
       shift 2 ;;
     --wake-ok) wake=1; shift ;;
     --yes) yes=1; shift ;;
+    --scheduled) scheduled=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 if [[ $action == start ]]; then
   # Allowlist: these are the only values ever passed to smartctl -t.
   case $type in short|long) ;; *) echo 'Use --type short|long' >&2; exit 2;; esac
+  ((!(scheduled && (wake || yes)))) || { echo '--scheduled replaces --wake-ok and --yes' >&2; exit 2; }
+  ((!scheduled)) || yes=1
 else
-  [[ -z $type && $wake == 0 && $yes == 0 ]] || { echo "smart-test $action accepts only --device, --config and --state-dir" >&2; exit 2; }
+  [[ -z $type && $wake == 0 && $yes == 0 && $scheduled == 0 ]] || { echo "smart-test $action accepts only --device, --config and --state-dir" >&2; exit 2; }
+  [[ $action != run-scheduled || -z $device ]] || { echo 'run-scheduled takes disks from SELFTEST_SCHEDULE, not --device' >&2; exit 2; }
 fi
 valid_dev_path() {
   [[ $1 == /dev/* && $1 != *$'\n'* && $1 != *$'\t'* && $1 != *'//'* && ! $1 =~ (^|/)\.\.?(/|$) ]]
 }
 if [[ $action == start ]]; then
   valid_dev_path "$device" || { echo 'Explicit /dev/... path required' >&2; exit 2; }
-  ((wake)) || { echo "Self-test of $device needs --wake-ok: checking and testing may spin up a sleeping disk" >&2; exit 2; }
+  ((wake || scheduled)) || { echo "Self-test of $device needs --wake-ok: checking and testing may spin up a sleeping disk" >&2; exit 2; }
 fi
 
 dir="$state/selftest" log="$state/selftest/log.tsv" lock="$state/selftest/.lock"
@@ -72,6 +82,7 @@ summary() {
   [[ -s $log ]] || return 0
   awk -F '\t' 'NR>1 && NF==7 {
       if ($6=="started") { order[$3]=++n; dev[$3]=$2; model[$3]=$4; type[$3]=$5; start[$3]=$1; st[$3]="pending"; det[$3]=$7; at[$3]=$1 }
+      else if ($6=="start_failed" && ($3 in st) && st[$3] ~ /^(pending|running|unavailable)$/) next
       else if ($6=="start_failed") { order[$3]=++n; dev[$3]=$2; model[$3]=$4; type[$3]=$5; start[$3]=$1; st[$3]="start_failed"; det[$3]=$7; at[$3]=$1 }
       else if ($3 in st) { st[$3]=$6; if ($6!="running" || $7!="") det[$3]=$7; at[$3]=$1 }
     }
@@ -95,6 +106,70 @@ if [[ $action == status ]]; then
   exit 0
 fi
 
+# ---- run-scheduled: a dispatcher. Each step is a separate command that takes the lock itself.
+if [[ $action == run-scheduled ]]; then
+  cfg=${config_file:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
+  self=("$(dirname "${BASH_SOURCE[0]}")/disk-watch-selftest.sh")
+  common=(--state-dir "$state"); [[ -z $config_file ]] || common+=(--config "$config_file")
+  bash "${self[@]}" check "${common[@]}" || echo 'Self-test check failed; continuing with the schedule' >&2
+  [[ -r $cfg ]] || { echo "No readable config ($cfg); no scheduled self-tests"; exit 0; }
+  # Only the schedule and hours leave the subshell; secrets in the config are never printed.
+  sched=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); SELFTEST_HOURS=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
+                   printf "%s\n" "${SELFTEST_HOURS:-2-6}"; for k in "${!SELFTEST_SCHEDULE[@]}"; do printf "%s\t%s\n" "$k" "${SELFTEST_SCHEDULE[$k]}"; done' _ "$cfg") || {
+    echo "Cannot evaluate SELFTEST_SCHEDULE from $cfg; no scheduled self-tests" >&2; exit 1; }
+  hours=$(head -n 1 <<<"$sched")
+  [[ $hours =~ ^([0-9]{1,2})-([0-9]{1,2})$ ]] && ((10#${BASH_REMATCH[1]} <= 23 && 10#${BASH_REMATCH[2]} <= 24)) || {
+    echo 'Invalid SELFTEST_HOURS: use START-END in local hours, e.g. 2-6' >&2; exit 1; }
+  h_from=$((10#${BASH_REMATCH[1]})) h_to=$((10#${BASH_REMATCH[2]}))
+  entries=$(tail -n +2 <<<"$sched")
+  if [[ -z $entries ]]; then echo 'SELFTEST_SCHEDULE is empty; no scheduled self-tests'; exit 0; fi
+  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  hour=$((10#$(date -d "@$now" +%H)))
+  if ((h_from <= h_to ? (hour < h_from || hour >= h_to) : (hour < h_from && hour >= h_to))); then
+    echo "Outside SELFTEST_HOURS ($hours); no self-test started"; exit 0
+  fi
+  [[ ! -e $log ]] || log_compatible || { echo 'Incompatible self-test log header' >&2; exit 1; }
+  epoch_of() { [[ -n $1 ]] && date -u -d "$1" +%s 2>/dev/null || echo 0; }
+  last_event() { # device type events... -> newest timestamp or empty
+    local d=$1 t=$2; shift 2
+    [[ -s $log ]] || return 0
+    awk -F '\t' -v d="$d" -v t="$t" -v ev=" $* " 'NR>1 && $2==d && $5==t && index(ev, " " $6 " ") {last=$1} END {print last}' "$log"
+  }
+  started_one=0
+  while IFS=$'\t' read -r key spec; do
+    [[ -n $key ]] || continue
+    if ! valid_dev_path "$key"; then echo "SELFTEST_SCHEDULE key must be a /dev path: $key" >&2; continue; fi
+    declare -A every=()
+    ok=1
+    for tok in $spec; do
+      if [[ $tok =~ ^(short|long):([1-9][0-9]{0,3})$ ]]; then every[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}; else ok=0; fi
+    done
+    if ((!ok || ${#every[@]} == 0)); then echo "Invalid SELFTEST_SCHEDULE for $key: use e.g. \"short:7 long:30\" (days)" >&2; unset every; continue; fi
+    # One test per disk per run, and never while a test on that path is still open.
+    open=$(summary | awk -F '\t' -v d="$key" '$2==d && ($6=="pending" || $6=="running" || $6=="unavailable")' || true)
+    if [[ -n $open ]]; then echo "$key: a self-test is still open; nothing started"; unset every; continue; fi
+    due=''
+    for t in long short; do
+      [[ -n ${every[$t]-} ]] || continue
+      # A long test also covers a short one; a failed attempt is retried after a day.
+      if [[ $t == short ]]; then ok_types='short long'; else ok_types=long; fi
+      last_ok=0 last_try=0
+      for tt in $ok_types; do
+        e=$(epoch_of "$(last_event "$key" "$tt" started)"); ((e > last_ok)) && last_ok=$e
+      done
+      e=$(epoch_of "$(last_event "$key" "$t" started start_failed)"); last_try=$e
+      if ((now - last_ok >= every[$t] * 86400 && now - last_try >= 86400)); then due=$t; break; fi
+    done
+    unset every
+    [[ -n $due ]] || { echo "$key: no self-test due"; continue; }
+    echo "$key: $due self-test due"
+    bash "${self[@]}" start --device "$key" --type "$due" --scheduled "${common[@]}" || echo "$key: scheduled $due self-test not started" >&2
+    started_one=1
+  done <<<"$entries"
+  ((started_one)) || true
+  exit 0
+fi
+
 # ---- Everything below may contact a disk.
 health_helper="$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh"
 # Wake policy (#28) is evaluated by the health helper so both share one implementation.
@@ -111,10 +186,11 @@ if [[ $action == check && ! -s $log ]]; then echo 'No self-tests recorded; nothi
 command -v smartctl >/dev/null || { echo 'smartctl (smartmontools) is required for self-tests' >&2; exit 1; }
 if [[ $action == start ]]; then
   policy=$(policy_for "$device") || { echo 'Wake policy cannot be evaluated; refusing self-test (no smartctl was run)' >&2; exit 1; }
-  if [[ $policy == never-wake ]]; then
-    echo "Refusing self-test of $device: wake policy is never-wake; no smartctl was run" >&2
+  if [[ $policy == never-wake ]] || { ((scheduled)) && [[ $policy != allow-scheduled ]]; }; then
+    echo "Refusing self-test of $device: wake policy is $policy; no smartctl was run" >&2
     exit 3
   fi
+  if ((scheduled)) && [[ ! -e $device ]]; then echo "Skipping scheduled self-test: $device is not present"; exit 0; fi
 fi
 
 # Private log and lock; refuse symlinked or hard-linked targets before any disk access.
@@ -127,7 +203,7 @@ targets_safe || { echo 'Unsafe self-test storage path (symlink, hard link or non
 exec 9>>"$lock"
 flock -n 9 || { echo 'Another self-test command is running; try again later' >&2; exit 1; }
 
-stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+stamp() { date -u -d "@${DISK_WATCH_NOW_EPOCH:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ; }  # DISK_WATCH_NOW_EPOCH: test clock
 clean() { local v=${1//[$'\t\n\r']/ }; printf '%s' "${v:0:180}"; }
 record() { # device id model type event detail
   targets_safe || { echo 'Unsafe self-test storage path; result not logged' >&2; return 1; }
@@ -162,16 +238,20 @@ classify() { # log entry text -> state
 }
 
 if [[ $action == start ]]; then
+  # A scheduled refusal after the disk was contacted is logged, so the scheduler
+  # waits a day instead of probing the disk again every hour.
+  scheduled_refusal() { ((scheduled)) && record "$device" "${id:-$device}" "${model:-unavailable}" "$type" start_failed "refused by checks" || true; }
+  id='' model=''
   echo "SMART check of $device may wake the disk" >&2
   probe_status=0
   raw=$(smartctl -i -c -l selftest -- "$device" 2>&1) || probe_status=$?
   if ((probe_status & 3)); then
     echo "Cannot identify $device (smartctl exit mask $probe_status); no self-test started" >&2
-    exit 1
+    scheduled_refusal; exit 1
   fi
   model=$(disk_model "$raw")
   id=$(disk_id "$raw")
-  [[ -n $id ]] || { echo "Refusing self-test of $device: no reliable serial or WWN, so results could not be tied to this disk" >&2; exit 1; }
+  [[ -n $id ]] || { echo "Refusing self-test of $device: no reliable serial or WWN, so results could not be tied to this disk" >&2; scheduled_refusal; exit 1; }
   # Capability: ATA reports "Self-test supported." among SMART capabilities,
   # NVMe lists Self_Test among optional admin commands. Anything else is refused.
   kind=unknown
@@ -188,13 +268,13 @@ if [[ $action == start ]]; then
       unknown) echo "Refusing self-test of $device: interface not recognised as ATA/SATA or NVMe (SCSI and USB bridges without SAT pass-through cannot be checked safely)" >&2 ;;
       *) echo "Refusing self-test of $device ($id): the drive does not report $kind self-test support" >&2 ;;
     esac
-    exit 1
+    scheduled_refusal; exit 1
   fi
   if grep -Eq '^SMART support is:[[:space:]]*Disabled' <<<"$raw"; then
-    echo "Refusing self-test of $device ($id): SMART is disabled on the drive (enable it with smartctl -s on first)" >&2; exit 1
+    echo "Refusing self-test of $device ($id): SMART is disabled on the drive (enable it with smartctl -s on first)" >&2; scheduled_refusal; exit 1
   fi
   if in_progress "$raw"; then
-    echo "Refusing self-test of $device ($id): a self-test is already in progress; starting another would abort it" >&2; exit 1
+    echo "Refusing self-test of $device ($id): a self-test is already in progress; starting another would abort it" >&2; scheduled_refusal; exit 1
   fi
   # ATA prints the drive's own estimate on the line after the routine name.
   minutes=$(awk -v t="$type" '
@@ -232,7 +312,7 @@ notify_mode=problems host=''
 cfg=${config_file:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ -r $cfg ]]; then
   # Only these two values leave the subshell; secrets in the config are never printed.
-  conf=$(bash -c 'SELFTEST_NOTIFY=; HOST_LABEL=; source "$1" >/dev/null 2>&1 </dev/null; printf "%s\t%s" "${SELFTEST_NOTIFY:-problems}" "$HOST_LABEL"' _ "$cfg" || printf 'problems\t')
+  conf=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); SELFTEST_NOTIFY=; HOST_LABEL=; source "$1" >/dev/null 2>&1 </dev/null; printf "%s\t%s" "${SELFTEST_NOTIFY:-problems}" "$HOST_LABEL"' _ "$cfg" || printf 'problems\t')
   IFS=$'\t' read -r notify_mode host <<<"$conf" || true
 fi
 [[ $notify_mode =~ ^(problems|all|off)$ ]] || { echo "Invalid SELFTEST_NOTIFY: use problems, all or off" >&2; exit 1; }

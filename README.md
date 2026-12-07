@@ -24,7 +24,7 @@ bash /opt/disk-watch/update.sh                   # installs the newest release
 /usr/local/sbin/disk-watch.sh test               # you should receive a test message
 ```
 
-The installer copies three scripts to `/usr/local/sbin/`, five units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute) and `disk-watch-daily.timer` (summary at 08:00). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
+The installer copies four scripts to `/usr/local/sbin/`, seven units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute), `disk-watch-daily.timer` (summary at 08:00) and `disk-watch-selftest.timer` (hourly: reads results of open SMART self-tests and starts scheduled ones; with the default config it starts nothing). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
 
 ## Update
 
@@ -68,6 +68,7 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh smart-test start --device /dev/X --type short\|long --wake-ok [--yes]` | Preview, then start a SMART self-test | **Yes, wakes it** |
 | `disk-watch.sh smart-test status` | Saved state of the last self-test per disk | No |
 | `disk-watch.sh smart-test check` | Read results of pending self-tests and notify on problems | Only disks already awake |
+| `disk-watch.sh smart-test run-scheduled` | Hourly timer: `check`, then start tests due in `SELFTEST_SCHEDULE` (off by default) | Only `allow-scheduled` disks |
 | `disk-watch.sh alerts [--dry-run]` | Check saved readings against thresholds and notify | No |
 
 Installed path is `/usr/local/sbin/disk-watch.sh`; run it with `sudo`. `--help` lists every option.
@@ -97,7 +98,7 @@ There are two independent ways to get SMART information:
 - Journal rotation can drop messages between two runs; Disk Watch does not detect that gap.
 - A Telegram "accepted" response or a queued mail does not prove that someone read the message.
 - Disk names in disconnect events are best-effort and marked low confidence.
-- SMART self-tests start only on demand, and results are read only when you run `smart-test check`; schedules are planned in [#20](https://github.com/giko83/disk-watch/issues/20).
+- SMART self-tests run only on demand or on a schedule you configure per disk (`SELFTEST_SCHEDULE`, off by default). See [docs/selftest.md](docs/selftest.md).
 
 ## Documentation
 

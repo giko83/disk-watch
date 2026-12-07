@@ -39,3 +39,7 @@ TRANSPORT=telegram
 # SMART self-test results reported by `smart-test check` (docs/selftest.md):
 # problems (failed/aborted, default), all (also completed) or off.
 # SELFTEST_NOTIFY=problems
+# Scheduled self-tests (off unless set). Days between tests; the disk also needs
+# WAKE_POLICY[...]=allow-scheduled. A due long test also counts as the short one.
+# SELFTEST_SCHEDULE["/dev/disk/by-id/ata-EXAMPLE_DATA_DISK"]="short:7 long:30"
+# SELFTEST_HOURS=2-6                 # local hours in which scheduled tests may start

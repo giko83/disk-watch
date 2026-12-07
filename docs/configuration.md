@@ -63,6 +63,8 @@ Controls whether Disk Watch may start a SMART read that could spin up a disk. De
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `SELFTEST_SCHEDULE["/dev/disk/by-id/..."]` | none | Per-disk schedule in days, e.g. `"short:7 long:30"`. Empty means the timer never starts a test. The disk also needs `WAKE_POLICY[...]=allow-scheduled`. |
+| `SELFTEST_HOURS` | `2-6` | Local hours `START-END` in which scheduled tests may start (end excluded; `22-4` wraps midnight). |
 | `SELFTEST_NOTIFY` | `problems` | When `smart-test check` sends a notification: `problems` (failed or aborted tests), `all` (also completed ones) or `off`. |
 
 ## Command-line and environment overrides
