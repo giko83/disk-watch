@@ -4,9 +4,8 @@ Planned work lives in the [GitHub issues](https://github.com/giko83/disk-watch/i
 
 | Order | Issue | Goal | Why this order |
 | --- | --- | --- | --- |
-| 1 | [#23](https://github.com/giko83/disk-watch/issues/23) | Stable disk IDs and USB/SAT capability detection | Serial/WWN IDs already work; by-id discovery and capability checks remain |
-| 2 | [#21](https://github.com/giko83/disk-watch/issues/21) | SMART and self-test history | Readings, retention and export are done; self-test log exists (#19, #25); retention and export remain |
-| 3 | [#106](https://github.com/giko83/disk-watch/issues/106) | Disk quality score: counter history, trend and weighted risk | Needs regular SMART readings; scheduled self-tests (#20) exist, scheduled readings do not yet |
+| 1 | [#21](https://github.com/giko83/disk-watch/issues/21) | SMART and self-test history | Readings, retention and export are done; self-test log exists (#19, #25); retention and export remain |
+| 2 | [#106](https://github.com/giko83/disk-watch/issues/106) | Disk quality score: counter history, trend and weighted risk | Needs regular SMART readings; scheduled self-tests (#20) exist, scheduled readings do not yet |
 
 Design rules for every change:
 

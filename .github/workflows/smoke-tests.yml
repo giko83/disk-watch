@@ -27,7 +27,7 @@ jobs:
           sha256sum --version | head -n 1
       - name: Check Bash syntax
         run: |
-          for script in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh install.sh update.sh scripts/*.sh tests/*.sh; do
+          for script in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-devices.sh install.sh update.sh scripts/*.sh tests/*.sh; do
             bash -n "$script"
           done
           sh -n disk-watch-smart.sh
@@ -64,7 +64,7 @@ jobs:
                 command -v "$tool" >/dev/null || { echo "Missing Debian tool: $tool" >&2; exit 1; }
               done
               bash --version | head -n 1
-              for script in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh install.sh update.sh scripts/*.sh tests/*.sh; do
+              for script in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-devices.sh install.sh update.sh scripts/*.sh tests/*.sh; do
                 bash -n "$script"
               done
               sh -n disk-watch-smart.sh

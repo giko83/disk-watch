@@ -21,7 +21,7 @@ These commands inspect configuration, device symlinks, or existing logs; they do
 ```sh
 sudo journalctl -u smartmontools -b --no-pager | grep -Ei 'CHECK POWER|standby|ignoring -n|monitoring|opened'
 sudo grep -Ev '^([[:space:]]*#|[[:space:]]*$)' /etc/smartd.conf
-ls -l /dev/disk/by-id/
+ls -l /dev/disk/by-id/          # or: disk-watch.sh devices (bus, preferred path, wake policy)
 ```
 
 Do **not** run `smartctl -a`, `smartctl -x`, or `smartd -q onecheck` merely to verify that a drive remains asleep: these operations may wake it. A reported standby state from an unreliable USB bridge is not proof that the platters are stopped.

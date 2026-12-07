@@ -24,7 +24,7 @@ bash /opt/disk-watch/update.sh                   # installs the newest release
 /usr/local/sbin/disk-watch.sh test               # you should receive a test message
 ```
 
-The installer copies four scripts to `/usr/local/sbin/`, seven units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute), `disk-watch-daily.timer` (summary at 08:00) and `disk-watch-selftest.timer` (hourly: reads results of open SMART self-tests and starts scheduled ones; with the default config it starts nothing). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
+The installer copies five scripts to `/usr/local/sbin/`, seven units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute), `disk-watch-daily.timer` (summary at 08:00) and `disk-watch-selftest.timer` (hourly: reads results of open SMART self-tests and starts scheduled ones; with the default config it starts nothing). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
 
 ## Update
 
@@ -64,6 +64,8 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh status` | Cursor, snapshot and alert summary | No |
 | `disk-watch.sh disks` | Last saved SMART reading per disk | No |
 | `disk-watch.sh history --device ID` | All saved readings for one disk | No |
+| `disk-watch.sh devices` | Disks with their persistent `/dev/disk/by-id` path, bus and wake policy | No |
+| `disk-watch.sh devices --probe --device /dev/X --wake-ok` | Ask one disk which SMART features and standby check it supports | Only if it ignores standby |
 | `disk-watch.sh health --device /dev/X --refresh --wake-ok` | Take a SMART reading now and save it | **Yes, may wake it** |
 | `disk-watch.sh smart-test start --device /dev/X --type short\|long --wake-ok [--yes]` | Preview, then start a SMART self-test | **Yes, wakes it** |
 | `disk-watch.sh smart-test status` | Saved state of the last self-test per disk | No |
@@ -108,6 +110,7 @@ There are two independent ways to get SMART information:
 | All configuration options | [docs/configuration.md](docs/configuration.md) |
 | SMART readings, reports and exports | [docs/health.md](docs/health.md) |
 | SMART self-tests on demand | [docs/selftest.md](docs/selftest.md) |
+| Disks, persistent paths and capabilities | [docs/devices.md](docs/devices.md) |
 | SMART threshold alerts | [docs/alerts.md](docs/alerts.md) |
 | Disconnect and reset events | [docs/events.md](docs/events.md) |
 | SMART and sleeping USB disks | [docs/smart-usb-standby.md](docs/smart-usb-standby.md) |
@@ -120,7 +123,7 @@ There are two independent ways to get SMART information:
 Every change needs an offline test. The suites mock `journalctl`, `smartctl`, `curl` and `sendmail`; they never touch real disks, send messages or change systemd.
 
 ```sh
-for f in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh install.sh update.sh scripts/*.sh tests/*.sh; do bash -n "$f"; done
+for f in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-devices.sh install.sh update.sh scripts/*.sh tests/*.sh; do bash -n "$f"; done
 sh -n disk-watch-smart.sh
 for t in tests/test-*.sh; do bash "$t"; done
 ```

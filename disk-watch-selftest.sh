@@ -139,6 +139,10 @@ if [[ $action == run-scheduled ]]; then
   while IFS=$'\t' read -r key spec; do
     [[ -n $key ]] || continue
     if ! valid_dev_path "$key"; then echo "SELFTEST_SCHEDULE key must be a /dev path: $key" >&2; continue; fi
+    # A kernel name can point to another disk after a reboot; never schedule on it.
+    if [[ $key =~ ^/dev/(sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)$ ]]; then
+      echo "SELFTEST_SCHEDULE key $key is a kernel name that can change after a reboot; use its /dev/disk/by-id path (disk-watch.sh devices)" >&2; continue
+    fi
     declare -A every=()
     ok=1
     for tok in $spec; do

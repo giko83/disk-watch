@@ -222,7 +222,11 @@ if [[ $action == policy ]]; then
   echo "Default wake policy: $WAKE_POLICY_DEFAULT"
   if ((${#WAKE_POLICY[@]})); then
     echo 'Configured per-disk policies:'
-    for key in $(printf '%s\n' "${!WAKE_POLICY[@]}" | sort); do printf '  %s = %s\n' "$key" "${WAKE_POLICY[$key]}"; done
+    for key in $(printf '%s\n' "${!WAKE_POLICY[@]}" | sort); do
+      printf '  %s = %s\n' "$key" "${WAKE_POLICY[$key]}"
+      [[ ! $key =~ ^/dev/(sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)$ ]] ||
+        echo "    Warning: $key is a kernel name that can point to another disk after a reboot; use its /dev/disk/by-id path (see: disk-watch.sh devices)"
+    done
   else echo 'Configured per-disk policies: none'; fi
   if [[ -n $device ]]; then effective_policy "$device"; echo "Effective policy for $device: $eff_policy (source: $eff_source)"; fi
   echo 'never-wake: no SMART read of the disk is ever started by Disk Watch. allow-wake-on-demand: only an explicit health --refresh --wake-ok. allow-scheduled: also --scheduled refreshes.'
