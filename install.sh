@@ -23,7 +23,7 @@ preflight() {
     echo "Preflight failed: unsafe scripts directory (symlink or non-directory)" >&2
     return 1
   }
-  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer disk-watch-failure.service disk-watch-daily.service disk-watch-daily.timer scripts/check-config.sh; do
+  for file in install.sh disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-smart.sh update.sh disk-watch.service disk-watch.timer disk-watch-failure.service disk-watch-daily.service disk-watch-daily.timer scripts/check-config.sh; do
     [[ -s "$file" ]] || { echo "Preflight failed: missing or empty $file" >&2; return 1; }
     [[ -f "$file" && ! -L "$file" ]] || {
       echo "Preflight failed: unsafe source file (symlink or non-regular): $file" >&2
@@ -42,7 +42,7 @@ preflight() {
     }
   done
 
-  (bash -n disk-watch.sh && bash -n disk-watch-health.sh && bash -n install.sh && bash -n update.sh &&
+  (bash -n disk-watch.sh && bash -n disk-watch-health.sh && bash -n disk-watch-selftest.sh && bash -n install.sh && bash -n update.sh &&
    bash -n scripts/check-config.sh) || {
     echo 'Preflight failed: invalid Bash syntax' >&2
     return 1
@@ -119,7 +119,7 @@ bash ./scripts/check-config.sh /etc/disk-watch.conf
 
 # Rollback is done by installing a previous Git commit (update.sh --rollback),
 # so no copy of the replaced files is kept here.
-install -m 750 disk-watch.sh disk-watch-health.sh disk-watch-smart.sh /usr/local/sbin/
+install -m 750 disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-smart.sh /usr/local/sbin/
 install -m 644 disk-watch.service disk-watch.timer disk-watch-failure.service \
   disk-watch-daily.service disk-watch-daily.timer /etc/systemd/system/
 systemctl daemon-reload

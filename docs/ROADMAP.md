@@ -4,13 +4,11 @@ Planned work lives in the [GitHub issues](https://github.com/giko83/disk-watch/i
 
 | Order | Issue | Goal | Why this order |
 | --- | --- | --- | --- |
-| 1 | [#28](https://github.com/giko83/disk-watch/issues/28) | Per-disk "never wake" policy for sleeping and USB disks | Must exist before anything queries disks on a schedule |
-| 2 | [#19](https://github.com/giko83/disk-watch/issues/19) | Start SMART short/long self-tests on demand | Builds on the wake policy |
-| 3 | [#25](https://github.com/giko83/disk-watch/issues/25) | Track self-test progress and results | Needs #19 |
-| 4 | [#20](https://github.com/giko83/disk-watch/issues/20) | Scheduled self-tests per disk | Needs #19, #25 and #28 |
-| 5 | [#23](https://github.com/giko83/disk-watch/issues/23) | Stable disk IDs and USB/SAT capability detection | Serial/WWN IDs already work; by-id discovery and capability checks remain |
-| 6 | [#21](https://github.com/giko83/disk-watch/issues/21) | SMART and self-test history | Readings, retention and export are done; self-test history follows #25 |
-| 7 | [#106](https://github.com/giko83/disk-watch/issues/106) | Disk quality score: counter history, trend and weighted risk | Meaningful only with scheduled readings (#20, #28) |
+| 1 | [#25](https://github.com/giko83/disk-watch/issues/25) | Track self-test progress and results | Builds on `smart-test start` (#19, done) |
+| 2 | [#20](https://github.com/giko83/disk-watch/issues/20) | Scheduled self-tests per disk | Needs #19, #25 and #28 |
+| 3 | [#23](https://github.com/giko83/disk-watch/issues/23) | Stable disk IDs and USB/SAT capability detection | Serial/WWN IDs already work; by-id discovery and capability checks remain |
+| 4 | [#21](https://github.com/giko83/disk-watch/issues/21) | SMART and self-test history | Readings, retention and export are done; self-test history follows #25 |
+| 5 | [#106](https://github.com/giko83/disk-watch/issues/106) | Disk quality score: counter history, trend and weighted risk | Meaningful only with scheduled readings (#20, #28) |
 
 Design rules for every change:
 

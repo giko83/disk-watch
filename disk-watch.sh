@@ -26,6 +26,12 @@ case "${pre_args[0]:-}" in
     report_state=$(report_state_dir "$pre_state" "$pre_config")
     if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
     exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${pre_args[@]}" ;;
+  smart-test)
+    report_state=$(report_state_dir "$pre_state" "$pre_config")
+    if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
+    selftest_args=("${pre_args[@]:1}")
+    [[ -z $pre_config ]] || selftest_args+=(--config "$pre_config")
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-selftest.sh" "${selftest_args[@]}" ;;
 esac
 unset pre_config pre_state pre_args
 
@@ -35,6 +41,8 @@ usage() {
 Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|daily|failed|alerts [--dry-run]]
        disk-watch.sh [--config FILE] [--state-dir DIR] status|disks|health|history|report [options]
                 (see docs/health.md)
+       disk-watch.sh [--config FILE] smart-test start --device /dev/X --type short|long --wake-ok [--yes]
+                (see docs/selftest.md)
 
   check     Scan new kernel messages once (alias of scan; suitable for cron).
   init      Seed the journal cursor without replaying older messages.
