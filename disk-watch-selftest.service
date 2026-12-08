@@ -1,0 +1,7 @@
+[Unit]
+Description=Disk Watch SMART self-test results and schedule
+Documentation=https://github.com/giko83/disk-watch/blob/main/docs/selftest.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/disk-watch.sh smart-test run-scheduled

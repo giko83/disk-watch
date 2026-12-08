@@ -13,7 +13,7 @@ report_state_dir() { # $1 CLI state dir, $2 CLI config; prints the state dir or 
   # Reports must keep working without a readable config (e.g. non-root users).
   [[ -r $config ]] || return 0
   # shellcheck source=/dev/null
-  (declare -A ALERT_DEVICE_THRESHOLDS=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
+  (declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
 }
 pre_config='' pre_state=''
 pre_args=("$@")
@@ -26,6 +26,18 @@ case "${pre_args[0]:-}" in
     report_state=$(report_state_dir "$pre_state" "$pre_config")
     if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
     exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${pre_args[@]}" ;;
+  devices)
+    report_state=$(report_state_dir "$pre_state" "$pre_config")
+    if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
+    devices_args=("${pre_args[@]:1}")
+    [[ -z $pre_config ]] || devices_args+=(--config "$pre_config")
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-devices.sh" "${devices_args[@]}" ;;
+  smart-test)
+    report_state=$(report_state_dir "$pre_state" "$pre_config")
+    if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
+    selftest_args=("${pre_args[@]:1}")
+    [[ -z $pre_config ]] || selftest_args+=(--config "$pre_config")
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-selftest.sh" "${selftest_args[@]}" ;;
 esac
 unset pre_config pre_state pre_args
 
@@ -35,6 +47,10 @@ usage() {
 Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|daily|failed|alerts [--dry-run]]
        disk-watch.sh [--config FILE] [--state-dir DIR] status|disks|health|history|report [options]
                 (see docs/health.md)
+       disk-watch.sh [--config FILE] devices [--probe --device /dev/X --wake-ok]
+                (see docs/devices.md)
+       disk-watch.sh [--config FILE] smart-test start --device /dev/X --type short|long --wake-ok [--yes]
+                (see docs/selftest.md)
 
   check     Scan new kernel messages once (alias of scan; suitable for cron).
   init      Seed the journal cursor without replaying older messages.
@@ -90,14 +106,15 @@ done
 command_name=${command_name:-scan}
 [[ $dry_run == 0 || $command_name == alerts ]] || { echo '--dry-run is only valid with alerts' >&2; exit 2; }
 case "$command_name" in
-  init|scan|check|test|smart|daily|failed|alerts) ;;
+  init|scan|check|test|smart|daily|failed|alerts|message) ;;
   *) echo "Unknown command: $command_name" >&2; usage >&2; exit 2 ;;
 esac
 
 CONFIG=${cli_config:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ ! -r "$CONFIG" ]]; then echo "Missing config: $CONFIG" >&2; exit 1; fi
-# Per-device alert overrides may be set by the config (declared before sourcing).
-declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=()
+# Associative arrays the config may set must be declared before sourcing it,
+# in every place that sources it, or a "KEY"-indexed assignment fails.
+declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=()
 # shellcheck source=/dev/null
 source "$CONFIG"
 HOST_LABEL=${HOST_LABEL:-$(hostname -s)}
@@ -413,6 +430,13 @@ case "$command_name" in
   test)
     notify "TEST DISK WATCH - $HOST_LABEL" "Disk Watch notification test from $HOST_LABEL."
     echo 'Notification submitted; verify receipt.'
+    ;;
+  message)
+    # Internal: first stdin line is the subject, the rest the body (used by smart-test check).
+    IFS= read -r subject || true
+    body=$(cat)
+    [[ -n $subject ]] || { echo 'message: empty subject' >&2; exit 2; }
+    notify "$subject" "$body"
     ;;
   smart)
     subject="SMART ALERT - $HOST_LABEL - ${SMARTD_DEVICE:-unknown}"

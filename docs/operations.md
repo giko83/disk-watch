@@ -8,11 +8,14 @@ This is the runbook for hosts that use the installed version (systemd timer). Fo
 | --- | --- | --- |
 | `/usr/local/sbin/disk-watch.sh` | `disk-watch.sh` | 750 |
 | `/usr/local/sbin/disk-watch-health.sh` | `disk-watch-health.sh` | 750 |
+| `/usr/local/sbin/disk-watch-selftest.sh` | `disk-watch-selftest.sh` | 750 |
+| `/usr/local/sbin/disk-watch-devices.sh` | `disk-watch-devices.sh` | 750 |
 | `/usr/local/sbin/disk-watch-smart.sh` | `disk-watch-smart.sh` | 750 |
 | `/etc/systemd/system/disk-watch.service` | `disk-watch.service` | 644 |
 | `/etc/systemd/system/disk-watch.timer` | `disk-watch.timer` (every minute) | 644 |
 | `/etc/systemd/system/disk-watch-failure.service` | runs `disk-watch.sh failed` when the scan fails (`OnFailure=`) | 644 |
 | `/etc/systemd/system/disk-watch-daily.service`, `.timer` | daily summary at 08:00 | 644 |
+| `/etc/systemd/system/disk-watch-selftest.service`, `.timer` | hourly `smart-test run-scheduled`: reads results of open self-tests, starts scheduled ones (none unless `SELFTEST_SCHEDULE` is set) | 644 |
 
 Never written by the installer or the updater: `/etc/disk-watch.conf`, `/etc/smartd.conf`, anything in `/var/lib/disk-watch/` except `deploy.state` (which version is installed).
 
@@ -33,7 +36,7 @@ On first install the monitor runs `init`, so it starts from the current end of t
 
 1. **Preflight** (also available alone with `--preflight`): required files present, regular and not symlinked or hard-linked; Bash syntax of every script; required commands (`systemctl`, `journalctl`, `flock`, GNU `stat`, `find`, `sha256sum`, ...); the unit files and the smartd adapter point to the installed paths.
 2. **Config check**: `/etc/disk-watch.conf` exists, is a regular file owned by root, mode `600` or `400`. A `640` config is refused; fix it with `sudo chmod 600 /etc/disk-watch.conf`.
-3. **Install** the files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer disk-watch-daily.timer`.
+3. **Install** the files, `systemctl daemon-reload`, `init` if no cursor exists, `systemctl enable --now disk-watch.timer disk-watch-daily.timer disk-watch-selftest.timer`.
 
 If step 1 or 2 fails, installed files are untouched.
 
@@ -83,6 +86,26 @@ Then create the GitHub release from the tag; the workflow attaches the portable 
 ## Replacing an old installation
 
 Versions before the release-based updater have no `deploy.state`. Run the normal update on that host: with nothing recorded, the target release is always installed, and if that fails the commit currently checked out in `/opt/disk-watch` is reinstalled. `--rollback` works from the second update onwards. If the old checkout has local changes, inspect them and discard with `sudo git -C /opt/disk-watch checkout -- .` before updating. Make sure `/etc/disk-watch.conf` exists (root, mode 600) first.
+
+## Back up and restore the disk history
+
+SMART readings (`health/snapshots.tsv`) and the self-test log (`selftest/log.tsv`) are plain append-only TSV files under the state directory. Updates and rollbacks never touch them.
+
+```sh
+# Backup (private: contains serial numbers)
+sudo tar -C /var/lib/disk-watch -czf /root/disk-watch-history-$(date +%F).tgz health selftest
+# Restore on the same or a new host (stop the timers so nothing appends meanwhile)
+sudo systemctl stop disk-watch-selftest.timer
+sudo tar -C /var/lib/disk-watch -xzf /root/disk-watch-history-2026-12-07.tgz
+sudo chown -R root:root /var/lib/disk-watch/health /var/lib/disk-watch/selftest
+sudo chmod 700 /var/lib/disk-watch/health /var/lib/disk-watch/selftest
+sudo chmod 600 /var/lib/disk-watch/health/snapshots.tsv /var/lib/disk-watch/selftest/log.tsv
+sudo systemctl start disk-watch-selftest.timer
+```
+
+Before appending, Disk Watch checks the header of both files (and every row of `snapshots.tsv`), so a restore from an unknown format is refused rather than mixed with new rows. Self-test rows with a wrong column count are ignored by `status`, `check` and `history`. Do not restore `kernel.cursor` from an old backup: it would replay old kernel errors.
+
+Export without touching any disk: `disk-watch.sh history --device ID --format csv|jsonl` (readings, see [health](health.md)) and `disk-watch.sh smart-test history --format csv|jsonl` (self-tests, see [selftest](selftest.md)).
 
 ## smartd integration
 

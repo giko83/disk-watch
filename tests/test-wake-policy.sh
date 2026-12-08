@@ -78,6 +78,10 @@ rc=0; bash "$SCRIPT" health --refresh --device /dev/sdq --wake-ok --config "$con
 ! bash "$SCRIPT" health --refresh --device /dev/sdq --wake-ok --scheduled --config "$conf" 2>/dev/null || fail '--wake-ok and --scheduled accepted together'
 ! bash "$SCRIPT" health --device /dev/sdq --scheduled --config "$conf" 2>/dev/null || fail '--scheduled without --refresh accepted'
 
+# Per-disk alert overrides (another associative array) must not break policy evaluation.
+{ cat "$conf"; echo 'WAKE_POLICY["/dev/sdq"]=never-wake'; echo 'ALERT_DEVICE_THRESHOLDS["POLICY-0001:TEMP_WARN"]=50'; echo 'SELFTEST_SCHEDULE["/dev/sdq"]="short:7"'; } > "$conf.cur"
+bash "$SCRIPT" policy --device /dev/sdq --config "$conf.cur" | grep -Fq 'Effective policy for /dev/sdq: never-wake' || fail 'ALERT_DEVICE_THRESHOLDS/SELFTEST_SCHEDULE broke wake policy evaluation'
+
 # policy command and USB-SATA diagnosis from an existing smartd log.
 { cat "$conf"; echo 'WAKE_POLICY["/dev/sdq"]=never-wake'; } > "$conf.cur"
 out=$(bash "$SCRIPT" policy --device /dev/sdq --config "$conf.cur")
