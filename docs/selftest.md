@@ -52,7 +52,8 @@ SELFTEST_SCHEDULE["/dev/disk/by-id/ata-WDC_WD40EFRX_WD-WCC7K0000001"]="short:7 l
 `disk-watch-selftest.timer` (installed and enabled by `install.sh`) runs `disk-watch.sh smart-test run-scheduled` every hour:
 
 1. `check` for open tests, as above.
-2. For each disk in `SELFTEST_SCHEDULE`, inside `SELFTEST_HOURS` only: if no test on it is still open and one is due, it starts **one** test with `smart-test start --scheduled`. A long test is preferred when due and counts as a short one too.
+2. Scheduled SMART readings (`SMART_READINGS`, see [quality](quality.md)) that are due, then `alerts` if any was saved.
+3. For each disk in `SELFTEST_SCHEDULE`, inside `SELFTEST_HOURS` only: if no test on it is still open and one is due, it starts **one** test with `smart-test start --scheduled`. A long test is preferred when due and counts as a short one too.
 
 Safety rules:
 

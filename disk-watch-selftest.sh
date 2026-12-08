@@ -167,9 +167,40 @@ if [[ $action == run-scheduled ]]; then
   self=("$(dirname "${BASH_SOURCE[0]}")/disk-watch-selftest.sh")
   common=(--state-dir "$state"); [[ -z $config_file ]] || common+=(--config "$config_file")
   bash "${self[@]}" check "${common[@]}" || echo 'Self-test check failed; continuing with the schedule' >&2
-  [[ -r $cfg ]] || { echo "No readable config ($cfg); no scheduled self-tests"; exit 0; }
+  [[ -r $cfg ]] || { echo "No readable config ($cfg); no scheduled readings or self-tests"; exit 0; }
+  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
+  epoch_of() { [[ -n $1 ]] && date -u -d "$1" +%s 2>/dev/null || echo 0; }
+  volatile_name() { [[ $1 =~ ^/dev/(sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)$ ]]; }
+  # ---- Scheduled SMART readings (#113): any hour, allow-scheduled disks only, never waking one.
+  readings=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=(); source "$1" >/dev/null 2>&1 </dev/null || exit 1
+                      for k in "${!SMART_READINGS[@]}"; do printf "%s\t%s\n" "$k" "${SMART_READINGS[$k]}"; done' _ "$cfg") || {
+    echo "Cannot evaluate SMART_READINGS from $cfg; no scheduled readings" >&2; readings=''; }
+  snapshots="$state/health/snapshots.tsv" took=0
+  while IFS=$'\t' read -r key every; do
+    [[ -n $key ]] || continue
+    if ! valid_dev_path "$key" || volatile_name "$key"; then
+      echo "SMART_READINGS key must be a persistent /dev/disk/by-id path: $key" >&2; continue; fi
+    [[ $every =~ ^[1-9][0-9]{0,3}$ ]] || { echo "Invalid SMART_READINGS interval for $key: hours from 1 to 9999" >&2; continue; }
+    last=''
+    [[ ! -s $snapshots ]] || last=$(awk -F '\t' -v d="$key" 'NR>1 && $2==d {l=$1} END {print l}' "$snapshots")
+    # Five minutes of slack absorbs the timer's randomized delay.
+    if ((now - $(epoch_of "$last") < every * 3600 - 300)); then echo "$key: SMART reading not due"; continue; fi
+    [[ -e $key ]] || { echo "$key: not present; no SMART reading"; continue; }
+    rargs=(health --device "$key" --refresh --scheduled --state-dir "$state"); [[ -z $config_file ]] || rargs+=(--config "$config_file")
+    rc=0; rerr=$(bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${rargs[@]}" 2>&1 >/dev/null) || rc=$?
+    case $rc in
+      0) echo "$key: SMART reading saved"; took=1 ;;
+      4) echo "$key: in standby, not woken; will try again next hour" ;;
+      3) echo "$key: wake policy is not allow-scheduled; no SMART reading" >&2 ;;
+      *) echo "$key: SMART reading failed: $(tail -n 1 <<<"$rerr")" >&2 ;;
+    esac
+  done <<<"$readings"
+  if ((took)); then
+    aargs=(--state-dir "$state"); [[ -z $config_file ]] || aargs=(--config "$config_file" "${aargs[@]}")
+    bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch.sh" "${aargs[@]}" alerts >/dev/null || echo 'Threshold alerts failed after the scheduled readings' >&2
+  fi
   # Only the schedule and hours leave the subshell; secrets in the config are never printed.
-  sched=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); SELFTEST_HOURS=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
+  sched=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=(); SELFTEST_HOURS=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
                    printf "%s\n" "${SELFTEST_HOURS:-2-6}"; for k in "${!SELFTEST_SCHEDULE[@]}"; do printf "%s\t%s\n" "$k" "${SELFTEST_SCHEDULE[$k]}"; done' _ "$cfg") || {
     echo "Cannot evaluate SELFTEST_SCHEDULE from $cfg; no scheduled self-tests" >&2; exit 1; }
   hours=$(head -n 1 <<<"$sched")
@@ -178,13 +209,11 @@ if [[ $action == run-scheduled ]]; then
   h_from=$((10#${BASH_REMATCH[1]})) h_to=$((10#${BASH_REMATCH[2]}))
   entries=$(tail -n +2 <<<"$sched")
   if [[ -z $entries ]]; then echo 'SELFTEST_SCHEDULE is empty; no scheduled self-tests'; exit 0; fi
-  now=${DISK_WATCH_NOW_EPOCH:-$(date +%s)}
   hour=$((10#$(date -d "@$now" +%H)))
   if ((h_from <= h_to ? (hour < h_from || hour >= h_to) : (hour < h_from && hour >= h_to))); then
     echo "Outside SELFTEST_HOURS ($hours); no self-test started"; exit 0
   fi
   [[ ! -e $log ]] || log_compatible || { echo 'Incompatible self-test log header' >&2; exit 1; }
-  epoch_of() { [[ -n $1 ]] && date -u -d "$1" +%s 2>/dev/null || echo 0; }
   last_event() { # device type events... -> newest timestamp or empty
     local d=$1 t=$2; shift 2
     [[ -s $log ]] || return 0
@@ -195,7 +224,7 @@ if [[ $action == run-scheduled ]]; then
     [[ -n $key ]] || continue
     if ! valid_dev_path "$key"; then echo "SELFTEST_SCHEDULE key must be a /dev path: $key" >&2; continue; fi
     # A kernel name can point to another disk after a reboot; never schedule on it.
-    if [[ $key =~ ^/dev/(sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)$ ]]; then
+    if volatile_name "$key"; then
       echo "SELFTEST_SCHEDULE key $key is a kernel name that can change after a reboot; use its /dev/disk/by-id path (disk-watch.sh devices)" >&2; continue
     fi
     declare -A every=()
@@ -371,7 +400,7 @@ notify_mode=problems host=''
 cfg=${config_file:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ -r $cfg ]]; then
   # Only these two values leave the subshell; secrets in the config are never printed.
-  conf=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); SELFTEST_NOTIFY=; HOST_LABEL=; source "$1" >/dev/null 2>&1 </dev/null; printf "%s\t%s" "${SELFTEST_NOTIFY:-problems}" "$HOST_LABEL"' _ "$cfg" || printf 'problems\t')
+  conf=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=(); SELFTEST_NOTIFY=; HOST_LABEL=; source "$1" >/dev/null 2>&1 </dev/null; printf "%s\t%s" "${SELFTEST_NOTIFY:-problems}" "$HOST_LABEL"' _ "$cfg" || printf 'problems\t')
   IFS=$'\t' read -r notify_mode host <<<"$conf" || true
 fi
 [[ $notify_mode =~ ^(problems|all|off)$ ]] || { echo "Invalid SELFTEST_NOTIFY: use problems, all or off" >&2; exit 1; }

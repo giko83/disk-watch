@@ -14,7 +14,7 @@ sudo /usr/local/sbin/disk-watch.sh health --device /dev/nvme0 --refresh --wake-o
 - Prefer a `/dev/disk/by-id/...` path when one exists.
 - Optional `--retain-per-disk N` (1 to 999999) keeps only the newest N rows per disk after saving. **Older rows are deleted**; back up the file first. Without it the history only grows.
 
-Nothing takes readings automatically. To collect them regularly, run the command from your own timer or cron, only for disks that may be woken.
+Readings are automatic only for disks you list in `SMART_READINGS` with wake policy `allow-scheduled`; those use `smartctl -n standby` and skip a sleeping disk. See [quality](quality.md). Each reading also appends degradation counters to `health/counters.tsv`, and `--retain-per-disk` applies to both files.
 
 ### When a reading is refused
 

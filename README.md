@@ -24,7 +24,7 @@ bash /opt/disk-watch/update.sh                   # installs the newest release
 /usr/local/sbin/disk-watch.sh test               # you should receive a test message
 ```
 
-The installer copies five scripts to `/usr/local/sbin/`, seven units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute), `disk-watch-daily.timer` (summary at 08:00) and `disk-watch-selftest.timer` (hourly: reads results of open SMART self-tests and starts scheduled ones; with the default config it starts nothing). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
+The installer copies six scripts to `/usr/local/sbin/`, seven units to `/etc/systemd/system/` and enables `disk-watch.timer` (scan every minute), `disk-watch-daily.timer` (summary at 08:00) and `disk-watch-selftest.timer` (hourly: reads results of open SMART self-tests and starts scheduled ones; with the default config it starts nothing). It never touches your config, `/etc/smartd.conf` or the monitor state in `/var/lib/disk-watch/`.
 
 ## Update
 
@@ -64,6 +64,7 @@ Use `TRANSPORT=mail` to hand messages to the local `sendmail`, for example to re
 | `disk-watch.sh status` | Cursor, snapshot and alert summary | No |
 | `disk-watch.sh disks` | Last saved SMART reading per disk | No |
 | `disk-watch.sh history --device ID` | All saved readings for one disk | No |
+| `disk-watch.sh quality [--device ID]` | Counter trends over 7/30/90 days and a 0-100 risk score per disk | No |
 | `disk-watch.sh devices` | Disks with their persistent `/dev/disk/by-id` path, bus and wake policy | No |
 | `disk-watch.sh devices --probe --device /dev/X --wake-ok` | Ask one disk which SMART features and standby check it supports | Only if it ignores standby |
 | `disk-watch.sh health --device /dev/X --refresh --wake-ok` | Take a SMART reading now and save it | **Yes, may wake it** |
@@ -87,7 +88,7 @@ Installed path is `/usr/local/sbin/disk-watch.sh`; run it with `sudo`. `--help` 
 There are two independent ways to get SMART information:
 
 1. **smartd forwarding.** Add `-M exec /usr/local/sbin/disk-watch-smart.sh` to your rules in `/etc/smartd.conf` (keep `-m root`). smartd decides when to check; Disk Watch only delivers the message. The installer never edits `smartd.conf`.
-2. **On-demand readings.** `health --refresh --wake-ok` runs `smartctl -a` once on the disk you name and appends a row to `/var/lib/disk-watch/health/snapshots.tsv`. Nothing collects readings automatically yet, so `alerts` only sees what you saved. See [docs/health.md](docs/health.md) and [docs/alerts.md](docs/alerts.md).
+2. **On-demand readings.** `health --refresh --wake-ok` runs `smartctl -a` once on the disk you name and appends a row to `/var/lib/disk-watch/health/snapshots.tsv`. Readings are also taken by the hourly timer for disks you list in `SMART_READINGS` (off by default, sleeping disks skipped), followed by `alerts`. See [docs/health.md](docs/health.md) and [docs/alerts.md](docs/alerts.md).
 
 **Sleeping USB disks:** many USB-SATA bridges ignore smartd's `-n standby`, so any SMART access can spin the disk up. Read [docs/smart-usb-standby.md](docs/smart-usb-standby.md) before enabling SMART on backup disks that should stay asleep.
 
@@ -112,6 +113,7 @@ There are two independent ways to get SMART information:
 | SMART readings, reports and exports | [docs/health.md](docs/health.md) |
 | SMART self-tests on demand | [docs/selftest.md](docs/selftest.md) |
 | Disks, persistent paths and capabilities | [docs/devices.md](docs/devices.md) |
+| Disk quality: trends and risk score | [docs/quality.md](docs/quality.md) |
 | SMART threshold alerts | [docs/alerts.md](docs/alerts.md) |
 | Disconnect and reset events | [docs/events.md](docs/events.md) |
 | SMART and sleeping USB disks | [docs/smart-usb-standby.md](docs/smart-usb-standby.md) |
@@ -124,7 +126,7 @@ There are two independent ways to get SMART information:
 Every change needs an offline test. The suites mock `journalctl`, `smartctl`, `curl` and `sendmail`; they never touch real disks, send messages or change systemd.
 
 ```sh
-for f in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-devices.sh install.sh update.sh scripts/*.sh tests/*.sh; do bash -n "$f"; done
+for f in disk-watch.sh disk-watch-health.sh disk-watch-selftest.sh disk-watch-devices.sh disk-watch-quality.sh install.sh update.sh scripts/*.sh tests/*.sh; do bash -n "$f"; done
 sh -n disk-watch-smart.sh
 for t in tests/test-*.sh; do bash "$t"; done
 ```

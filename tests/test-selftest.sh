@@ -283,4 +283,41 @@ grep -Fq 'State:   pending' <(bash "$SCRIPT" smart-test status --device WD-WCC7K
 SMART_FIXTURE="$TMP/run" check; SMART_FIXTURE="$TMP/run" bash "$SCRIPT" smart-test prune --retain-per-disk 1 >/dev/null
 grep -Fq 'State:   running' <(bash "$SCRIPT" smart-test status --device WD-WCC7K0000001) || fail 'prune broke a running test'
 head -n 1 "$L" | grep -Fxq $'timestamp_utc\tdevice\tid\tmodel\ttype\tevent\tdetail' || fail 'prune lost header'
-echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications; scheduled runs; history export and prune) with mocked smartctl'
+# ---- #113: scheduled SMART readings in run-scheduled, with the #106 counters.
+{ cat "$TMP/ata"; cat <<'ATTR'
+SMART overall-health self-assessment test result: PASSED
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+  5 Reallocated_Sector_Ct   0x0033   200   200   140    Pre-fail  Always       -       4
+  9 Power_On_Hours          0x0032   070   070   000    Old_age   Always       -       22000
+ 12 Power_Cycle_Count       0x0032   100   100   000    Old_age   Always       -       55
+187 Reported_Uncorrect      0x0032   097   097   000    Old_age   Always       -       3
+188 Command_Timeout         0x0032   100   099   000    Old_age   Always       -       0 0 0
+197 Current_Pending_Sector  0x0032   200   200   000    Old_age   Always       -       2
+198 Offline_Uncorrectable   0x0030   100   253   000    Old_age   Offline      -       1
+199 UDMA_CRC_Error_Count    0x0032   200   200   000    Old_age   Always       -       7
+ATTR
+} > "$TMP/attr"
+S7="$TMP/s7" CT="$TMP/s7/health/counters.tsv"
+rsched() { DISK_WATCH_STATE_DIR="$S7" DISK_WATCH_NOW_EPOCH=$1 bash "$SCRIPT" --config "$2" smart-test run-scheduled >"$TMP/out" 2>"$TMP/err"; }
+n=$(calls)
+{ cat "$conf"; echo 'SMART_READINGS["/dev/null"]=24'; } > "$conf.r1"
+SMART_FIXTURE="$TMP/attr" rsched $t0 "$conf.r1"
+[[ $(calls) -eq $n && ! -e $CT ]] && grep -Fq 'not allow-scheduled' "$TMP/err" || fail 'scheduled reading without allow-scheduled'
+{ cat "$conf.r1"; echo 'WAKE_POLICY["/dev/null"]=allow-scheduled'; } > "$conf.r2"
+: > "$TMP/mail"
+SMART_FIXTURE="$TMP/attr" rsched $((t0 + 10*3600)) "$conf.r2" || { cat "$TMP/err"; fail 'scheduled reading run'; }
+grep -Fq 'SMART reading saved' "$TMP/out" || { cat "$TMP/out" "$TMP/err"; fail 'reading not saved'; }
+tail -n 1 "$TMP/calls" | grep -Fxq -- '-n standby -a -- /dev/null' || fail 'scheduled reading did not use -n standby'
+awk -F '\t' 'NR==2 && $2=="WD-WCC7K0000001" && $5==22000 && $6==55 && $7==4 && $8==3 && $9==0 && $10==2 && $11==1 && $12==7 {ok=1} END {exit !ok}' "$CT" || { cat "$CT"; fail 'counters row'; }
+grep -Fq 'DISK ALERT' "$TMP/mail" || fail 'alerts not run after a scheduled reading'
+# Not due within the interval; a disk in standby is not woken and nothing is saved.
+n=$(calls); SMART_FIXTURE="$TMP/attr" rsched $((t0 + 11*3600)) "$conf.r2"
+[[ $(calls) -eq $n ]] && grep -Fq 'SMART reading not due' "$TMP/out" || fail 'reading taken before due'
+SMART_STANDBY=1 SMART_FIXTURE="$TMP/attr" rsched $((t0 + 35*3600)) "$conf.r2"
+grep -Fq 'in standby, not woken' "$TMP/out" && [[ $(wc -l < "$CT") -eq 2 ]] || fail 'standby disk read or saved'
+SMART_FIXTURE="$TMP/attr" rsched $((t0 + 36*3600)) "$conf.r2"; [[ $(wc -l < "$CT") -eq 3 ]] || fail 'reading after standby'
+DISK_WATCH_STATE_DIR="$S7" DISK_WATCH_NOW_EPOCH=$((t0 + 36*3600)) bash "$SCRIPT" --config "$conf" quality --device WD-WCC7K0000001 | grep -Fq 'Risk score:' || fail 'quality on scheduled readings'
+{ cat "$conf"; echo 'WAKE_POLICY_DEFAULT=allow-scheduled'; echo 'SMART_READINGS["/dev/sda"]=24'; echo 'SMART_READINGS["/dev/disk/by-id/x"]=often'; } > "$conf.r3"
+n=$(calls); rsched $t0 "$conf.r3"
+[[ $(calls) -eq $n ]] && grep -Fq 'must be a persistent' "$TMP/err" && grep -Fq 'Invalid SMART_READINGS interval' "$TMP/err" || fail 'bad SMART_READINGS keys accepted'
+echo 'PASS: on-demand SMART self-tests (start preview and refusals, wake policy, lock, log; status/check states, standby, other-disk guard, notifications; scheduled runs; history export and prune; scheduled readings) with mocked smartctl'

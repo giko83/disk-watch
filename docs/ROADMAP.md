@@ -4,7 +4,7 @@ Planned work lives in the [GitHub issues](https://github.com/giko83/disk-watch/i
 
 | Order | Issue | Goal | Why this order |
 | --- | --- | --- | --- |
-| 1 | [#106](https://github.com/giko83/disk-watch/issues/106) | Disk quality score: counter history, trend and weighted risk | Needs regular SMART readings; scheduled self-tests (#20) exist, scheduled readings do not yet |
+| 1 | — | No open issue | New work starts from a GitHub issue |
 
 Design rules for every change:
 
