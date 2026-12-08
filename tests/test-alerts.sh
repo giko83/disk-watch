@@ -115,7 +115,20 @@ grep -q 'Another alerts run is active' "$TMP/err" || fail 'lock contention not r
 rm -f "$TMP/state/alerts.lock"; run 4000001 --dry-run >/dev/null
 [[ ! -e $TMP/state/alerts.lock ]] || fail 'dry run created lock'
 
+# Growth window (#106): old growth outside the window does not alert, recent growth does.
+# 2026-11-01 = 1793491200. Reallocated 0 -> 30 long ago, then stable at 30.
+{ echo "$H"; row 2026-01-01T00:00:00Z W passed 30 0 0 0 10; row 2026-10-01T00:00:00Z W passed 30 30 0 0 10; row 2026-11-01T00:00:00Z W passed 30 30 0 0 10; } > "$db"
+rm -f "$TMP/state/alerts.state"
+run 1793491200 --dry-run | grep -Fq 'REALLOCATED=30 (baseline 0)' || fail 'whole-history baseline changed'
+printf 'ALERT_GROWTH_WINDOW_DAYS=30\n' >> "$TMP/conf"
+run 1793491200 --dry-run | grep -Fq 'No new alert events' || fail 'growth before the window alerted'
+{ echo "$H"; row 2026-01-01T00:00:00Z W passed 30 0 0 0 10; row 2026-09-30T00:00:00Z W passed 30 30 0 0 10; row 2026-10-20T00:00:00Z W passed 30 31 0 0 10; row 2026-11-01T00:00:00Z W passed 30 35 0 0 10; } > "$db"
+run 1793491200 --dry-run | grep -Fq 'REALLOCATED=35 (baseline 30, 30d window)' || fail 'growth inside the window not reported against window baseline'
+printf 'ALERT_GROWTH_WINDOW_DAYS=month\n' >> "$TMP/conf"
+! run 1793491200 --dry-run >/dev/null 2>&1 || fail 'invalid window accepted'
+sed -i '/ALERT_GROWTH_WINDOW_DAYS/d' "$TMP/conf"
+
 # Never probes hardware; --dry-run only valid for alerts.
 [[ ! -e $TMP/forbidden ]] || fail 'alerts invoked smartctl/journalctl'
 ! bash "$SCRIPT" --config "$TMP/conf" --dry-run scan >/dev/null 2>&1 || fail '--dry-run accepted outside alerts'
-echo 'PASS: alert thresholds, growth baselines, cooldown, escalation, recovery, overrides and retry (offline)'
+echo 'PASS: alert thresholds, growth baselines and windows, cooldown, escalation, recovery, overrides and retry (offline)'

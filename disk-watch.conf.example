@@ -39,6 +39,11 @@ TRANSPORT=telegram
 # SMART self-test results reported by `smart-test check` (docs/selftest.md):
 # problems (failed/aborted, default), all (also completed) or off.
 # SELFTEST_NOTIFY=problems
+# Scheduled SMART readings for trends and the quality score (docs/quality.md).
+# Hours between readings; needs WAKE_POLICY[...]=allow-scheduled. Standby disks are skipped.
+# SMART_READINGS["/dev/disk/by-id/ata-EXAMPLE_DATA_DISK"]=24
+# QUALITY_WEIGHT_PENDING=10          # points per pending sector in the risk score
+# ALERT_GROWTH_WINDOW_DAYS=30        # growth alerts over the last 30 days instead of all history
 # Scheduled self-tests (off unless set). Days between tests; the disk also needs
 # WAKE_POLICY[...]=allow-scheduled. A due long test also counts as the short one.
 # SELFTEST_SCHEDULE["/dev/disk/by-id/ata-EXAMPLE_DATA_DISK"]="short:7 long:30"

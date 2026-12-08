@@ -5,7 +5,7 @@ disk-watch.sh alerts --dry-run   # show decisions; sends nothing, saves nothing
 disk-watch.sh alerts             # notify via the configured transport
 ```
 
-`alerts` evaluates the **saved** SMART snapshots (`<state>/health/snapshots.tsv`). It never calls `smartctl`, never wakes a disk and does not read the journal. Snapshots exist only after an explicit `health --refresh --wake-ok`, so the alerts describe the last saved data (each message states the snapshot time and that it is not a live scan). No daemon or timer is added: run it from your own scheduler, after the readings you schedule yourself. Existing raw kernel alerts (`scan`/`check`) are unchanged.
+`alerts` evaluates the **saved** SMART snapshots (`<state>/health/snapshots.tsv`). It never calls `smartctl`, never wakes a disk and does not read the journal. Snapshots exist only after an explicit `health --refresh --wake-ok`, so the alerts describe the last saved data (each message states the snapshot time and that it is not a live scan). When scheduled readings are configured (`SMART_READINGS`, see [quality](quality.md)), the hourly timer runs `alerts` after each successful reading; otherwise run it from your own scheduler. Growth rules compare with the first reading, or with the start of a window when `ALERT_GROWTH_WINDOW_DAYS` is set. Existing raw kernel alerts (`scan`/`check`) are unchanged.
 
 ## Rules and defaults
 

@@ -26,6 +26,7 @@ FILES=(
   disk-watch-health.sh
   disk-watch-selftest.sh
   disk-watch-devices.sh
+  disk-watch-quality.sh
   disk-watch.conf.example
   README.md
   LICENSE
@@ -37,6 +38,7 @@ FILES=(
   docs/health.md
   docs/selftest.md
   docs/devices.md
+  docs/quality.md
   docs/ROADMAP.md
   docs/operations.md
   docs/smart-usb-standby.md
@@ -97,7 +99,8 @@ done
 chmod 755 -- "$STAGE/disk-watch-portable" "$STAGE/disk-watch-portable/docs" \
   "$STAGE/disk-watch-portable/disk-watch.sh" "$STAGE/disk-watch-portable/disk-watch-health.sh" \
   "$STAGE/disk-watch-portable/disk-watch-selftest.sh" \
-  "$STAGE/disk-watch-portable/disk-watch-devices.sh"
+  "$STAGE/disk-watch-portable/disk-watch-devices.sh" \
+  "$STAGE/disk-watch-portable/disk-watch-quality.sh"
 
 # Checksums are a build-time convenience, not a new runtime requirement.
 # Fail before packaging if the host cannot generate a checksum.
