@@ -59,6 +59,14 @@ Controls whether Disk Watch may start a SMART read that could spin up a disk. De
 | `WAKE_POLICY_DEFAULT` | `allow-wake-on-demand` | Policy for disks without an entry. |
 | `WAKE_POLICY["KEY"]` | | `never-wake`, `allow-wake-on-demand` or `allow-scheduled`. KEY is a `/dev` path (symlinks such as `/dev/disk/by-id/...` are resolved) or a saved disk ID. |
 
+## SMART readings and quality score
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SMART_READINGS["/dev/disk/by-id/..."]` | none | Hours between scheduled SMART readings for that disk (1-9999). The disk also needs `WAKE_POLICY[...]=allow-scheduled`. A disk in standby is skipped, never woken. See [quality](quality.md). |
+| `QUALITY_WEIGHT_<ITEM>` | see [quality](quality.md) | Points per unit for one item of the risk score, 0-100. |
+| `ALERT_GROWTH_WINDOW_DAYS` | `0` (whole history) | Growth alerts compare with the newest reading at or before this many days ago. |
+
 ## SMART self-tests
 
 | Variable | Default | Meaning |
@@ -89,6 +97,7 @@ All under the state directory, private (`700` directory, `600` files):
 | `topology.state` | `scan` | Controllers currently known as disconnected, and reset cooldowns. |
 | `alerts.state` | `alerts` | Active SMART alert conditions and when they were last notified. |
 | `health/snapshots.tsv` | `health --refresh --wake-ok` | SMART reading history (serials, models, counters). |
+| `health/counters.tsv` | `health --refresh`, scheduled readings | Degradation and usage counters per reading, for `quality`. |
 | `selftest/log.tsv` | `smart-test start`, `smart-test check` | Self-tests started and their observed states, per disk ID. |
 | `deploy.state` | `update.sh` | Installed and previous version, used by `--rollback`. |
 | `*.lock` | all | Prevent overlapping runs. |

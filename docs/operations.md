@@ -10,6 +10,7 @@ This is the runbook for hosts that use the installed version (systemd timer). Fo
 | `/usr/local/sbin/disk-watch-health.sh` | `disk-watch-health.sh` | 750 |
 | `/usr/local/sbin/disk-watch-selftest.sh` | `disk-watch-selftest.sh` | 750 |
 | `/usr/local/sbin/disk-watch-devices.sh` | `disk-watch-devices.sh` | 750 |
+| `/usr/local/sbin/disk-watch-quality.sh` | `disk-watch-quality.sh` | 750 |
 | `/usr/local/sbin/disk-watch-smart.sh` | `disk-watch-smart.sh` | 750 |
 | `/etc/systemd/system/disk-watch.service` | `disk-watch.service` | 644 |
 | `/etc/systemd/system/disk-watch.timer` | `disk-watch.timer` (every minute) | 644 |

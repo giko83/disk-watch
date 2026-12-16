@@ -170,6 +170,14 @@ fi
 [[ $diagnose == 0 || $action == policy ]] || { echo '--diagnose is only valid with policy' >&2; exit 2; }
 [[ $action != policy || $refresh == 0 ]] || { echo 'policy never reads a disk' >&2; exit 2; }
 db="$state/health/snapshots.tsv"
+# Degradation counters for the quality score (#106), one row per saved snapshot.
+counters_db="$state/health/counters.tsv"
+counters_header=$'timestamp_utc\tid\tdevice\thealth\tpower_on_hours\tpower_cycles\treallocated\treported_uncorrect\tcommand_timeout\tpending\toffline_uncorrectable\tudma_crc_errors\tmedia_errors\tavailable_spare\tspare_threshold\tcritical_warning\twear_percent\twritten_gb'
+counters_header_safe() {
+  [[ -s $counters_db ]] || return 0
+  local first; IFS= read -r first < "$counters_db" || return 1
+  [[ $first == "$counters_header" ]] && [[ $(tail -c 1 -- "$counters_db"; printf .) == $'\n.' ]]
+}
 
 # ---- Wake policy (#28). Config is read in a subshell; its content is never printed.
 declare -A WAKE_POLICY=()
@@ -181,7 +189,7 @@ load_wake_policy() {
     echo "Missing config: $cfg" >&2; return 1
   fi
   [[ -r $cfg ]] || { echo "Cannot read config: $cfg" >&2; return 1; }
-  out=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); WAKE_POLICY_DEFAULT=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
+  out=$(bash -c 'declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=(); WAKE_POLICY_DEFAULT=; source "$1" >/dev/null 2>&1 </dev/null || exit 1
                  declare -p WAKE_POLICY; printf "WAKE_POLICY_DEFAULT=%q\n" "$WAKE_POLICY_DEFAULT"' _ "$cfg") || {
     echo "Cannot evaluate wake policy from $cfg" >&2; return 1; }
   eval "${out/declare -A/declare -gA}"
@@ -382,11 +390,13 @@ if ((refresh)); then
     snapshot_directory_chain_safe &&
     [[ ! -L $state && ! -L "$state/health" ]] &&
     snapshot_single_link "$db" &&
+    snapshot_single_link "$counters_db" &&
     snapshot_single_link "$snapshot_lock"
   }
   snapshot_targets_safe || { echo 'Unsafe SMART snapshot storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
   snapshot_header_safe || { echo 'Incompatible SMART snapshot header; refusing to append' >&2; exit 1; }
   snapshot_rows_safe || { echo 'Malformed SMART snapshot rows; refusing to append' >&2; exit 1; }
+  counters_header_safe || { echo 'Incompatible SMART counters file (health/counters.tsv); refusing to append' >&2; exit 1; }
   load_wake_policy || { echo 'Wake policy cannot be evaluated; refusing to read the disk (no smartctl was run)' >&2; exit 1; }
   effective_policy "$device"
   if [[ $eff_policy == never-wake ]] || { ((scheduled)) && [[ $eff_policy != allow-scheduled ]]; }; then
@@ -394,14 +404,23 @@ if ((refresh)); then
     exit 3
   fi
   command -v smartctl >/dev/null || { echo 'smartctl required only for live refresh' >&2; exit 1; }
-  echo "SMART read from $device may wake disk" >&2
+  ((scheduled)) || echo "SMART read from $device may wake disk" >&2
   # smartctl uses an eight-bit exit mask, not a simple success/failure code.
   # Bits 0-2 mean invalid arguments, device open/identify failure, or failed
   # SMART command. Do not save a misleading partial snapshot even if a bridge
   # printed a plausible model/health header before reporting an access error.
   # Bits 3-7 indicate disk health findings and can accompany usable reports.
   smart_status=0
-  raw=$(smartctl -a -- "$device" 2>&1) || smart_status=$?
+  if ((scheduled)); then
+    # A scheduled reading never wakes a disk: smartctl stops if it reports standby.
+    raw=$(smartctl -n standby -a -- "$device" 2>&1) || smart_status=$?
+    if grep -Eq 'Device is in (STANDBY|SLEEP)' <<<"$raw"; then
+      echo "Skipped scheduled SMART read of $device: disk in standby, not woken; snapshot not saved" >&2
+      exit 4
+    fi
+  else
+    raw=$(smartctl -a -- "$device" 2>&1) || smart_status=$?
+  fi
   if ((smart_status & 7)); then
     echo "SMART acquisition failed (smartctl exit mask $smart_status; command/device/SMART access error); snapshot not saved" >&2
     exit 1
@@ -504,7 +523,24 @@ if ((refresh)); then
   elif grep -Eq '^#[[:space:]]*1[[:space:]]' <<<"$raw"; then
     last_test=$(awk '/^#[[:space:]]*1[[:space:]]/ {if($0 ~ /Completed without error/) print "completed_ok"; else if ($0 ~ /failure|Failed|Completed:/) print "failed_or_interrupted"; else print "unavailable"; exit}' <<<"$raw")
   fi
-  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # Extra degradation and usage counters (#106). Raw ATA values are taken only
+  # when they are a plain integer (vendors pack some, e.g. Seagate 188).
+  extra=$(awk '
+    function n(v) { gsub(/,/, "", v); return (v ~ /^[0-9]+$/ && length(v) <= 15) ? v+0 : "" }
+    BEGIN { OFS="\t" }
+    $1 ~ /^[0-9]+$/ && $3 ~ /^0x[[:xdigit:]]+$/ {
+      if ($1==12) pc=n($10); if ($1==187) ru=n($10); if ($1==188) ct=n($10)
+      if ($1==198) ou=n($10); if ($1==199) crc=n($10)
+    }
+    /^Power Cycles:/ { v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); split(v, a, " "); pc=n(a[1]) }
+    /^Available Spare:/ { v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); sub(/%.*/, "", v); sp=n(v) }
+    /^Available Spare Threshold:/ { v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); sub(/%.*/, "", v); st=n(v) }
+    /^Critical Warning:[[:space:]]*0x[[:xdigit:]]+/ { v=$0; sub(/^[^:]*:[[:space:]]*0x/, "", v); split(v, a, " "); cw=0
+      for (i=1;i<=length(a[1]);i++) cw=cw*16+index("0123456789abcdef", tolower(substr(a[1],i,1)))-1 }
+    END { u="unavailable"; print (pc==""?u:pc), (ru==""?u:ru), (ct==""?u:ct), (ou==""?u:ou), (crc==""?u:crc), (sp==""?u:sp), (st==""?u:st), (cw==""?u:cw) }
+  ' <<<"$raw")
+  IFS=$'\t' read -r x_cycles x_uncorrect x_timeout x_offline x_crc x_spare x_spare_thr x_crit <<<"$extra"
+  stamp=$(date -u -d "@${DISK_WATCH_NOW_EPOCH:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ)
   fields=("$stamp" "$device" "$id" "${model:-unavailable}" "$health" "${temp:-unavailable}" "${hours:-unavailable}" "${realloc:-unavailable}" "${pending:-unavailable}" "${media:-unavailable}" "${gb:-unavailable}" "${wear:-unavailable}" "$last_test" "$interface" "$write_counter" "$write_raw" "$bytes_per_unit" "$wear_counter" "$wear_raw" "$erase_counter" "$erase_raw")
   for i in "${!fields[@]}"; do fields[$i]=$(clean "${fields[$i]}"); done
   umask 077
@@ -516,6 +552,7 @@ if ((refresh)); then
   snapshot_targets_safe || { echo 'Unsafe SMART snapshot storage path (symlink, hard link or non-regular file)' >&2; exit 1; }
   snapshot_header_safe || { echo 'Incompatible SMART snapshot header; refusing to append' >&2; exit 1; }
   snapshot_rows_safe || { echo 'Malformed SMART snapshot rows; refusing to append' >&2; exit 1; }
+  counters_header_safe || { echo 'Incompatible SMART counters file (health/counters.tsv); refusing to append' >&2; exit 1; }
   if ((retain_set)) || [[ -s $db && $existing_header == "$header" ]]; then
     # Migration and retention use the same lock and staged replacement.
     # Retention is explicitly requested, never automatic. Build the complete
@@ -579,6 +616,22 @@ if ((refresh)); then
     [[ -s $db ]] || printf '%s\n' "$storage_header" > "$db"
     (IFS=$'\t'; printf '%s\n' "${fields[*]}") >> "$db"
     chmod 600 "$db"
+  fi
+  # Counters row with the same timestamp and ID as the snapshot row.
+  counter_fields=("$stamp" "$id" "$device" "$health" "${hours:-unavailable}" "$x_cycles" "${realloc:-unavailable}" "$x_uncorrect" "$x_timeout" "${pending:-unavailable}" "$x_offline" "$x_crc" "${media:-unavailable}" "$x_spare" "$x_spare_thr" "$x_crit" "${wear:-unavailable}" "${gb:-unavailable}")
+  for i in "${!counter_fields[@]}"; do counter_fields[$i]=$(clean "${counter_fields[$i]}"); done
+  [[ -s $counters_db ]] || printf '%s\n' "$counters_header" > "$counters_db"
+  (IFS=$'\t'; printf '%s\n' "${counter_fields[*]}") >> "$counters_db"
+  chmod 600 -- "$counters_db"
+  if ((retain_set)); then
+    # Same explicit retention as the snapshots: newest N rows per ID.
+    counters_tmp=$(mktemp "$state/health/.counters-retain.XXXXXXXX")
+    if awk -F '\t' -v max="$retain" 'FNR==NR {if (FNR>1) total[$2]++; next} FNR==1 {print; next} {seen[$2]++; if (seen[$2] > total[$2]-max) print}' \
+         "$counters_db" "$counters_db" > "$counters_tmp" && [[ -s $counters_tmp ]]; then
+      chmod 600 -- "$counters_tmp"; mv -f -- "$counters_tmp" "$counters_db"
+    else
+      rm -f -- "$counters_tmp"; echo 'Cannot apply retention to health/counters.tsv; left unchanged' >&2
+    fi
   fi
   flock -u 9
   echo "Saved SMART snapshot for $id; reported health: $health (not a guarantee of reliability)" >&2

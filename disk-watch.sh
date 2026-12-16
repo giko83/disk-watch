@@ -13,7 +13,7 @@ report_state_dir() { # $1 CLI state dir, $2 CLI config; prints the state dir or 
   # Reports must keep working without a readable config (e.g. non-root users).
   [[ -r $config ]] || return 0
   # shellcheck source=/dev/null
-  (declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
+  (declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=(); source "$config" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") || true
 }
 pre_config='' pre_state=''
 pre_args=("$@")
@@ -26,6 +26,12 @@ case "${pre_args[0]:-}" in
     report_state=$(report_state_dir "$pre_state" "$pre_config")
     if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
     exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-health.sh" "${pre_args[@]}" ;;
+  quality)
+    report_state=$(report_state_dir "$pre_state" "$pre_config")
+    if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
+    quality_args=("${pre_args[@]:1}")
+    [[ -z $pre_config ]] || quality_args+=(--config "$pre_config")
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/disk-watch-quality.sh" "${quality_args[@]}" ;;
   devices)
     report_state=$(report_state_dir "$pre_state" "$pre_config")
     if [[ -n $report_state ]]; then export DISK_WATCH_STATE_DIR=$report_state; fi
@@ -47,6 +53,8 @@ usage() {
 Usage: disk-watch.sh [--config FILE] [--state-dir DIR] [init|check|scan|test|smart|daily|failed|alerts [--dry-run]]
        disk-watch.sh [--config FILE] [--state-dir DIR] status|disks|health|history|report [options]
                 (see docs/health.md)
+       disk-watch.sh [--config FILE] quality [--device ID] [--format text|tsv|jsonl]
+                (see docs/quality.md)
        disk-watch.sh [--config FILE] devices [--probe --device /dev/X --wake-ok]
                 (see docs/devices.md)
        disk-watch.sh [--config FILE] smart-test start --device /dev/X --type short|long --wake-ok [--yes]
@@ -114,7 +122,7 @@ CONFIG=${cli_config:-${DISK_WATCH_CONFIG:-/etc/disk-watch.conf}}
 if [[ ! -r "$CONFIG" ]]; then echo "Missing config: $CONFIG" >&2; exit 1; fi
 # Associative arrays the config may set must be declared before sourcing it,
 # in every place that sources it, or a "KEY"-indexed assignment fails.
-declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=()
+declare -A ALERT_DEVICE_THRESHOLDS=() WAKE_POLICY=() SELFTEST_SCHEDULE=() SMART_READINGS=()
 # shellcheck source=/dev/null
 source "$CONFIG"
 HOST_LABEL=${HOST_LABEL:-$(hostname -s)}
@@ -187,6 +195,11 @@ alerts_run() {
   local warn_cd=${ALERT_COOLDOWN_HOURS:-24} crit_cd=${ALERT_CRITICAL_REPEAT_HOURS:-6}
   [[ $warn_cd =~ ^[0-9]{1,5}$ && $crit_cd =~ ^[0-9]{1,5}$ ]] || { echo 'ALERT_COOLDOWN_HOURS and ALERT_CRITICAL_REPEAT_HOURS must be integers' >&2; return 1; }
   [[ $now =~ ^[0-9]+$ ]] || { echo 'Invalid DISK_WATCH_NOW_EPOCH' >&2; return 1; }
+  # Growth rules compare with the first reading ever (default) or, with a window,
+  # with the newest reading at or before the window start (#106).
+  local window=${ALERT_GROWTH_WINDOW_DAYS:-0}
+  [[ $window =~ ^[0-9]{1,4}$ ]] || { echo 'ALERT_GROWTH_WINDOW_DAYS must be an integer number of days (0 = whole history)' >&2; return 1; }
+  window=$((10#$window))
   if [[ ! -s $db ]]; then echo 'No saved SMART snapshots; no alerts evaluated.'; return 0; fi
   # Hold the lock while reading and rewriting alert state, so overlapping runs
   # cannot both see the old state and send the same event twice.
@@ -229,7 +242,9 @@ alerts_run() {
           [[ $gc == off || $d -lt $gc ]] || level=crit
         fi
       fi
-      if [[ $kind == growth ]]; then d="$last (baseline $first)"; else d="$last"; fi
+      if [[ $kind == growth ]]; then
+        if ((window)); then d="$last (baseline $first, ${window}d window)"; else d="$last (baseline $first)"; fi
+      else d="$last"; fi
       checks+=("$name:$level:$name=$d")
     done
     for spec in "${checks[@]}"; do
@@ -250,14 +265,24 @@ alerts_run() {
       [[ $kindev == RECOVERED ]] || { new_level[$key]=$level; new_time[$key]=$now; }
       events+="[$kindev] ${level^^} $dev ($id, ${model}): $d - snapshot $ts"$'\n'
     done
-  done < <(awk -F '\t' '
+  done < <(awk -F '\t' -v now="$now" -v window="$window" '
     function num(v) { return v ~ /^[0-9]+$/ ? v : "unavailable" }
+    function epoch(ts,   y,m,d,era,yoe,doy,doe) {
+      y=substr(ts,1,4)+0; m=substr(ts,6,2)+0; d=substr(ts,9,2)+0
+      if (m<=2) y--
+      era=int(y/400); yoe=y-era*400; doy=int((153*(m+(m>2?-3:9))+2)/5)+d-1
+      doe=yoe*365+int(yoe/4)-int(yoe/100)+doy
+      return (era*146097+doe-719468)*86400+substr(ts,12,2)*3600+substr(ts,15,2)*60+substr(ts,18,2)
+    }
     NR>1 && NF>=13 {
       id=$3; seen[id]=1; dev[id]=$2; model[id]=$4; ts[id]=$1; health[id]=$5
       split("6 9 8 10 12", col, " ")
+      before=(window>0 && epoch($1) <= now-window*86400)
       for (i=1;i<=5;i++) {
         v=num($(col[i])); last[id,i]=v
-        if (v!="unavailable" && !((id,i) in first)) first[id,i]=v
+        if (v=="unavailable") continue
+        if (window==0) { if (!((id,i) in first)) first[id,i]=v }
+        else if (before || !((id,i) in first)) first[id,i]=v   # rows are in time order
       }
     }
     END { for (id in seen) {

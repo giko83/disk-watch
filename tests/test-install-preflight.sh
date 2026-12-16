@@ -15,7 +15,7 @@ trap 'rm -rf -- "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$TMP/source" "$TMP/mock-bin"
-cp "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/disk-watch.sh" "$ROOT/disk-watch-health.sh" "$ROOT/disk-watch-selftest.sh" "$ROOT/disk-watch-devices.sh" "$ROOT/disk-watch-smart.sh" \
+cp "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/disk-watch.sh" "$ROOT/disk-watch-health.sh" "$ROOT/disk-watch-selftest.sh" "$ROOT/disk-watch-devices.sh" "$ROOT/disk-watch-quality.sh" "$ROOT/disk-watch-smart.sh" \
    "$ROOT/disk-watch.service" "$ROOT/disk-watch.timer" "$ROOT/disk-watch-failure.service" \
    "$ROOT/disk-watch-daily.service" "$ROOT/disk-watch-daily.timer" \
    "$ROOT/disk-watch-selftest.service" "$ROOT/disk-watch-selftest.timer" "$TMP/source/"
